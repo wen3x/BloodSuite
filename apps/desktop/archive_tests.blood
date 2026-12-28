@@ -1,0 +1,39 @@
+namespace desktop
+
+test "switching selection resets header reveal, clearing a filter clears stale previews" {
+    let a = example_archive()
+    assert a.selected == .Some(2)
+    assert a.response_text.contains("Orbit")
+    a.reveal = true
+    a.select(3)
+    assert !a.reveal && a.response_text.contains("not found")
+    a.query = "unknown"
+    a.refresh()
+    assert a.selected is .None && a.request_text == "" && a.response_text == ""
+    a.page(10, true)
+    assert a.first == 0
+}
+
+test "selection uses original ids across sorting, pagination and mark changes" {
+    let a = example_archive()
+    a.mark()
+    a.sort(.Duration)
+    assert a.selected == .Some(6)
+    a.page(5, true)
+    assert a.first == 5 && a.selected == .Some(a.ids[5])
+    a.filter = .Marked
+    a.refresh()
+    assert a.first == 0 && a.selected == .Some(2)
+    a.mark()
+    assert a.selected is .None
+}
+
+test "opens only bounded HAR files and reports bad input without exposing file contents" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("test.har", r#"{"log":{"entries":[{"request":{"method":"GET","url":"https://localhost/"},"response":{"status":200}}]}}"#)?
+        assert load_archive("test.har") is .Ok(a) && a.ids.len() == 1 && a.name == "test.har"
+        std.sys.write_text("test.har", "private-data")?
+        assert load_archive("test.har") is .Err(message) && !message.contains("private-data")
+        assert load_archive("missing.har") is .Err(_)
+    }
+}

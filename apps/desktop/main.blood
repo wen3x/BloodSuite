@@ -1,25 +1,156 @@
 namespace desktop
 
-@derive(Copy, Eq) enum Msg { Close }
-@derive(Copy) struct State {}
+@derive(Copy, Eq)
+enum Page { Home, History, Open, Decoder, Commands, Settings }
 
-fn draw(_s: State, mut v: ui.View<Msg>) {
-    let root = v.style(ui.Style { bg: .Some(ui.Theme.dark().bg), pad: ui.Insets.all(32.0) })
-    v.col("workspace", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
-        v.text("title", "BloodSuite", ui.StyleId.none())
-        v.button("close", "Close", .Close)
+enum Msg {
+    Go(Page)
+    Close
+    Back
+    Theme
+    Example
+    Clear
+    Path(str)
+    Open
+    Query(str)
+    Filter(history.Filter)
+    Select(u64)
+    Sort(history.Column)
+    PageBy { size: u64, next: bool }
+    Mode { side: history.Side, mode: history.ViewMode }
+    Reveal
+    Mark
+    Note(str)
+    Copy(history.Side)
+    CodeInput(str)
+    Codec(wire.Encoding)
+    Convert(bool)
+    UseOutput
+    CopyOutput
+    Fullscreen
+}
+
+struct State {
+    page: Page = .Home
+    back: Page = .Home
+    light: bool = false
+    archive: Archive = Archive {}
+    path: str = ""
+    error: str = ""
+    notice: str = ""
+    codec: wire.Encoding = .Base64
+    input: str = ""
+    output: str = ""
+}
+
+fn State.go(mut s: State, page: Page) {
+    if s.page == .History || s.page == .Home || s.page == .Decoder { s.back = s.page }
+    s.page = page
+    s.error = ""
+    s.notice = ""
+}
+
+fn State.open(mut s: State) needs { std.sys.Fs } {
+    let result = load_archive(s.path)
+    match move result {
+        .Ok(a) => {
+            s.archive = move a
+            s.go(.History)
+            s.path = ""
+        }
+        .Err(text) => {
+            s.go(.Open)
+            s.error = move text
+        }
     }
 }
 
-fn on(mut _s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    match msg {
+fn State.convert(mut s: State, encode: bool) {
+    s.error = ""
+    s.output = ""
+    if s.input.len > 65_536 {
+        s.error = "Input exceeds 64 KiB."
+    } else if encode {
+        s.output = wire.encode(s.codec, s.input)
+    } else {
+        let result = try wire.decode(s.codec, s.input)
+        match move result {
+            .Ok(text) => s.output = move text
+            .Err(_) => s.error = "Invalid encoding or non-UTF-8 data."
+        }
+    }
+}
+
+fn copy_status(host: u64, text: str) -> str needs { ui.WindowHost } {
+    if text == "" { return "Nothing to copy" }
+    if ui.engine.host_clipboard_write(host, text) { "Copied to clipboard" } else { "Clipboard unavailable" }
+}
+
+fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui.Cmds<Msg>
+    needs { std.sys.Fs, ui.WindowHost } {
+    s.notice = ""
+    match move msg {
         .Close => cmds.quit()
+        .Fullscreen => cmds.fullscreen()
+        .Go(page) => {
+            s.go(page)
+            if page == .Open { cmds.focus(ui.key("workspace").child("landing").child("panel").child("path")) }
+        }
+        .Back => { let page = s.back; s.go(page) }
+        .Theme => s.light = !s.light
+        .Example => {
+            s.archive = example_archive()
+            s.go(.History)
+        }
+        .Clear => {
+            s.archive = Archive {}
+            s.go(.Home)
+            s.back = .Home
+        }
+        .Path(text) => { s.path = move text; s.error = "" }
+        .Open => s.open()
+        .Query(text) => { s.archive.query = move text; s.archive.refresh() }
+        .Filter(filter) => { s.archive.filter = filter; s.archive.refresh() }
+        .Select(id) => s.archive.select(id)
+        .Sort(column) => s.archive.sort(column)
+        .PageBy { size, next } => s.archive.page(size, next)
+        .Mode { side, mode } => s.archive.mode(side, mode)
+        .Reveal => {
+            s.archive.reveal = !s.archive.reveal
+            if s.archive.selected is .Some(id) { s.archive.select(id) }
+        }
+        .Mark => s.archive.mark()
+        .Note(text) => {
+            if s.archive.selected is .Some(id) { s.archive.rows[id].note = move text }
+        }
+        .Copy(side) => {
+            if side == .Request { s.notice = copy_status(host, s.archive.request_text) }
+            else { s.notice = copy_status(host, s.archive.response_text) }
+        }
+        .CodeInput(text) => { s.input = move text; s.error = ""; s.output = "" }
+        .Codec(codec) => { s.codec = codec; s.error = ""; s.output = "" }
+        .Convert(encode) => s.convert(encode)
+        .UseOutput => { s.input = s.output.clone(); s.output = "" }
+        .CopyOutput => s.notice = copy_status(host, s.output)
     }
     move cmds
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost } {
-        ui.run("BloodSuite", 1180.0, 780.0, State {}, draw, on)
+    provide { ui.WindowHost, std.sys.SystemFs, std.sys.SystemEnv } {
+        let s = State {}
+        if std.sys.Env.arg(0) is .Some(arg) {
+            if arg == "--demo" { s.archive = example_archive(); s.page = .History }
+            else if !arg.starts_with("--") { s.path = arg.clone(); s.open() }
+        }
+        let sh = ui.Window.open(1230.0, 812.0, "BloodSuite", .Dark, .Standard { min_w_pt: 820.0, min_h_pt: 560.0 })
+        if !sh.is_open() { return 2 }
+        defer sh.close()
+        let scene = ui.Scene.open<Msg>(512, 1230.0, 812.0)
+        let id = sh.host_handle()
+        sh.run_with(mut scene, mut s, 16, draw, |mut state, move msg, move cmds| {
+            provide { std.sys.SystemFs, ui.WindowHost } { update(mut state, move msg, move cmds, id) }
+        })
+        0
     }
 }

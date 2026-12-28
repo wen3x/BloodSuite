@@ -1,0 +1,105 @@
+namespace desktop
+
+struct Palette {
+    base: ui.Color
+    surface: ui.Color
+    raised: ui.Color
+    line: ui.Color
+    text: ui.Color
+    dim: ui.Color
+    accent: ui.Color
+    tint: ui.Color
+    green: ui.Color
+    amber: ui.Color
+    blue: ui.Color
+}
+
+fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+fn palette(light: bool) -> Palette {
+    if light {
+        Palette {
+            base: rgb(0xF5F6F9), surface: rgb(0xFFFFFF), raised: rgb(0xEDEFF3), line: rgb(0xDADEE6)
+            text: rgb(0x191B23), dim: rgb(0x5C6375), accent: rgb(0xBC2343), tint: rgb(0xFCE7EC)
+            green: rgb(0x0C7957), amber: rgb(0x93560D), blue: rgb(0x285AB2)
+        }
+    } else {
+        Palette {
+            base: rgb(0x0E0F13), surface: rgb(0x15161C), raised: rgb(0x202129), line: rgb(0x2A2C36)
+            text: rgb(0xF2F1F6), dim: rgb(0xA1A3B4), accent: rgb(0xFF526D), tint: rgb(0x361F2A)
+            green: rgb(0x57DBAB), amber: rgb(0xF8BA65), blue: rgb(0x87B2FF)
+        }
+    }
+}
+
+fn type_style(ink: ui.Color, pt: f32, face: u8) -> ui.Style {
+    ui.Style { color: .Some(ink), font: ui.Font.sized(pt, face) }
+}
+
+fn label(mut v: ui.View<Msg>, key: str, text: str, ink: ui.Color, pt: f32, face: u8) {
+    v.text(key, text, v.style(type_style(ink, pt, face)))
+}
+
+fn surface(mut v: ui.View<Msg>, fill: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(fill) })
+}
+
+fn rule(mut v: ui.View<Msg>, key: str, p: Palette) {
+    v.rect(key, ui.Box { h: .Fixed(1.0), style: surface(mut v, p.line) })
+}
+
+@derive(Copy, Eq)
+enum Tone { Primary, Normal, Active, Plain, Muted }
+
+fn button(mut v: ui.View<Msg>, key: str, text: str, p: Palette, tone: Tone, move action: Msg) {
+    let fill = match tone {
+        .Primary => rgb(0xD72D4E)
+        .Active => p.tint
+        .Normal => p.raised
+        _ => ui.Color.clear()
+    }
+    let ink = match tone {
+        .Primary => rgb(0xFFFFFF)
+        .Active => p.accent
+        .Muted => p.dim
+        _ => p.text
+    }
+    let hover = match tone {
+        .Primary => rgb(0xEC385A)
+        .Active => p.tint
+        .Normal => p.line
+        _ => p.raised
+    }
+    let style = v.style(ui.Style {
+        bg: .Some(fill), hover_bg: .Some(hover), pressed_bg: .Some(p.line)
+        color: .Some(ink), radius: 6.0, pad: ui.Insets.xy(11.0, 7.0)
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    })
+    v.button_styled(key, text, style, move action)
+}
+
+fn field(mut v: ui.View<Msg>, key: str, title: str, value: str, p: Palette, action: |move str| -> Msg) {
+    let style = v.style(ui.Style {
+        color: .Some(p.text), bg: .Some(p.base), border: .Some(p.line)
+        border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(10.0, 6.0)
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR), caret_ink: .Some(p.accent)
+    })
+    v.field(key, title, value, ui.FieldSpec { style }, action)
+}
+
+fn logo(mut v: ui.View<Msg>, p: Palette) {
+    v.canvas("mark", ui.Size { w: 26.0, h: 28.0 }) { mut c, _ =>
+        let a = ui.canvas.Pt.new(13.0, 1.0)
+        let b = ui.canvas.Pt.new(2.0, 18.0)
+        let d = ui.canvas.Pt.new(13.0, 27.0)
+        let e = ui.canvas.Pt.new(24.0, 18.0)
+        c.tri_solid(a, b, d, p.accent, 0)
+        c.tri_solid(a, d, e, rgb(0xD72D4E), 0)
+        let cut = ui.canvas.StrokeStyle { width: 2.0, ink: p.surface, caps: ui.CAP_ROUND }
+        c.line(ui.canvas.Pt.new(2.0, 17.0), ui.canvas.Pt.new(9.0, 17.0), cut)
+        c.line(ui.canvas.Pt.new(9.0, 17.0), ui.canvas.Pt.new(12.0, 12.0), cut)
+        c.line(ui.canvas.Pt.new(12.0, 12.0), ui.canvas.Pt.new(15.0, 20.0), cut)
+        c.line(ui.canvas.Pt.new(15.0, 20.0), ui.canvas.Pt.new(18.0, 17.0), cut)
+        c.line(ui.canvas.Pt.new(18.0, 17.0), ui.canvas.Pt.new(24.0, 17.0), cut)
+    }
+}

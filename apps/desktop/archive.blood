@@ -1,0 +1,94 @@
+namespace desktop
+
+struct Archive {
+    name: str = ""
+    rows: Vec<history.Row> = []
+    ids: Vec<u64> = []
+    query: str = ""
+    filter: history.Filter = .All
+    order: history.Order = history.Order {}
+    selected: Option<u64> = .None
+    first: u64 = 0
+    reveal: bool = false
+    request_mode: history.ViewMode = .Raw
+    response_mode: history.ViewMode = .Pretty
+    request_text: str = ""
+    response_text: str = ""
+}
+
+fn Archive.from_log(move name: str, move records: Vec<wire.Exchange>) -> Archive {
+    let a = Archive { name: move name, rows: history.prepare(move records) }
+    a.refresh()
+    move a
+}
+
+fn Archive.select(mut a: Archive, id: u64) {
+    if id >= a.rows.len() { return }
+    if a.selected != .Some(id) { a.reveal = false }
+    a.selected = .Some(id)
+    a.request_text = history.preview(a.rows[id], .Request, a.request_mode, a.reveal)
+    a.response_text = history.preview(a.rows[id], .Response, a.response_mode, a.reveal)
+}
+
+fn Archive.refresh(mut a: Archive) {
+    a.ids = history.select(a.rows, a.query, a.filter, a.order)
+    a.first = 0
+    if a.ids.len() == 0 {
+        a.selected = .None
+        a.request_text = ""
+        a.response_text = ""
+        a.reveal = false
+        return
+    }
+    a.select(a.ids[0])
+}
+
+fn Archive.sort(mut a: Archive, column: history.Column) {
+    a.order = history.Order { column, descending: column == a.order.column && !a.order.descending }
+    a.refresh()
+}
+
+fn Archive.page(mut a: Archive, size: u64, next: bool) {
+    if size == 0 { return }
+    if next {
+        if a.first + size >= a.ids.len() { return }
+        a.first += size
+    } else {
+        a.first = a.first.saturating_sub(size)
+    }
+    if a.first < a.ids.len() { a.select(a.ids[a.first]) }
+}
+
+fn Archive.mark(mut a: Archive) {
+    let .Some(id) = a.selected else { return }
+    a.rows[id].marked = !a.rows[id].marked
+    if a.filter == .Marked { a.refresh() }
+}
+
+fn Archive.mode(mut a: Archive, side: history.Side, mode: history.ViewMode) {
+    if side == .Request { a.request_mode = mode } else { a.response_mode = mode }
+    if a.selected is .Some(id) { a.select(id) }
+}
+
+fn example_archive() -> Archive {
+    let a = Archive.from_log("Example · Store API", example_log())
+    a.select(2)
+    move a
+}
+
+fn load_archive(path: str) -> Result<Archive, str> needs { std.sys.Fs } {
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded(path, har.MAX_ARCHIVE_BYTES) else {
+        return .Err("Choose a readable, regular file up to 64 MiB.")
+    }
+    let name = std.path.file_name(path) ?? "Imported HAR"
+    let records = try {
+        har.parse(data.view_of())?
+    } catch {
+        har.ImportError.InvalidLog => return .Err("Expected a HAR 1.2 log with an entries array.")
+        har.ImportError.InvalidEntry(n) => return .Err("Entry $n has invalid or missing HTTP fields.")
+        har.ImportError.TooManyEntries => return .Err("This archive exceeds 100,000 requests.")
+        har.ImportError.TooManyHeaders => return .Err("This archive exceeds 500,000 headers.")
+        har.ImportError.TooLarge => return .Err("This archive exceeds 64 MiB.")
+    }
+    .Ok(Archive.from_log(move name, move records))
+}

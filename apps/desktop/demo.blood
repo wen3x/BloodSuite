@@ -1,0 +1,52 @@
+/// An explicit, local example for exploring the inspector without a browser.
+namespace desktop
+
+priv fn sample(method: str, path: str, code: u64, ms: f64, body: str, result: str) -> wire.Exchange {
+    let hs: Vec<wire.Header> = [
+        wire.Header { name: "Host", value: "localhost:4000" },
+        wire.Header { name: "Accept", value: "application/json" },
+        wire.Header { name: "User-Agent", value: "BloodSuite Example/1.0" },
+    ]
+    if body != "" { hs.push(wire.Header { name: "Content-Type", value: "application/json" }) }
+    let payload: wire.Body = if body == "" { wire.Body {} }
+        else { wire.Body { mime: "application/json", content: .Some(body.clone()) } }
+    let reason = match code {
+        200 => "OK"
+        201 => "Created"
+        204 => "No Content"
+        304 => "Not Modified"
+        404 => "Not Found"
+        422 => "Unprocessable Content"
+        _ => "Service Unavailable"
+    }
+    wire.Exchange {
+        request: wire.Request {
+            method: method.clone(), url: "http://localhost:4000$path", protocol: "HTTP/1.1"
+            headers: move hs, body: move payload
+        }
+        response: wire.Response {
+            status: code, reason, protocol: "HTTP/1.1"
+            headers: [
+                wire.Header { name: "Content-Type", value: "application/json" },
+                wire.Header { name: "Server", value: "local-example" }
+            ]
+            body: wire.Body { mime: "application/json", content: .Some(result.clone()) }
+        }
+        duration_ms: ms
+    }
+}
+
+fn example_log() -> Vec<wire.Exchange> {
+    [
+        sample("GET", "/api/v1/catalog", 200, 42.0, "", r#"{"items":[{"id":18,"name":"Orbit","price":49},{"id":42,"name":"Zenith","price":92}]}"#),
+        sample("GET", "/api/v1/products/18", 200, 28.0, "", r#"{"id":18,"name":"Orbit","stock":7}"#),
+        sample("POST", "/api/v1/cart/items", 201, 67.0, r#"{"productId":18,"quantity":2}"#, r#"{"id":914,"state":"created","items":[{"name":"Orbit","quantity":2}],"total":98,"currency":"EUR"}"#),
+        sample("GET", "/api/v1/products/23", 404, 15.0, "", r#"{"error":"Product not found"}"#),
+        sample("PATCH", "/api/v1/cart/items/914", 200, 54.0, r#"{"quantity":1}"#, r#"{"id":914,"quantity":1,"total":49}"#),
+        sample("GET", "/api/v1/shipping", 503, 326.0, "", r#"{"error":"Rates unavailable"}"#),
+        sample("GET", "/api/v1/catalog", 304, 9.0, "", ""),
+        sample("POST", "/api/v1/cart/discount", 422, 36.0, r#"{"code":"SUMMER"}"#, r#"{"error":"Expired discount"}"#),
+        sample("DELETE", "/api/v1/cart/items/914", 204, 19.0, "", ""),
+        sample("GET", "/api/v1/cart", 200, 25.0, "", r#"{"items":[],"total":0}"#)
+    ]
+}

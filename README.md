@@ -6,6 +6,16 @@ A native Linux workspace for inspecting HTTP exchanges and debugging your own ap
 
 [Build and test on Linux](docs/development/linux.md)
 
+![BloodSuite showing a synthetic local store exchange](docs/images/history.png)
+
+## Try the workspace
+
+After building, run `build/bloodsuite --demo` for a synthetic Store API session or `build/bloodsuite path/to/archive.har` to open a local HAR 1.2 log. Use **Ctrl+O** to enter a path, **Ctrl+K** for commands, **Ctrl+,** for settings and **Ctrl+Q** to quit.
+
+Filter and sort the history, mark a record or add a temporary note, then switch between raw, formatted, headers and hexadecimal previews. The decoder handles UTF-8 text with Base64, hexadecimal or percent encoding. Sessions and notes are in memory. Opening another file replaces the current log.
+
+The current workspace works offline. Imports are limited to 64 MiB, 100,000 entries and 500,000 headers. Raw views reconstruct the recorded fields, they are not byte-exact network captures. Common sensitive headers and URL parameters are hidden by default. **Bodies, paths and custom headers may still contain secrets.** Inspect the preview before copying it. Do not share real logs in issues.
+
 ## Design
 
 - Keep sessions local. No accounts or analytics.

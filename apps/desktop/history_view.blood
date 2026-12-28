@@ -1,0 +1,163 @@
+namespace desktop
+
+priv fn status_color(code: u64, p: Palette) -> ui.Color {
+    match code / 100 { 2 => p.green, 3 => p.blue, 4 => p.amber, _ => p.accent }
+}
+
+priv fn method_color(method: str, p: Palette) -> ui.Color {
+    match method {
+        "GET" => p.green
+        "POST" => p.blue
+        "DELETE" => p.accent
+        _ => p.amber
+    }
+}
+
+priv fn filter_button(mut v: ui.View<Msg>, p: Palette, active: history.Filter, item: history.Filter, name: str) {
+    button(mut v, name, name, p, if active == item { .Active } else { .Muted }, .Filter(item))
+}
+
+priv fn toolbar(a: Archive, mut v: ui.View<Msg>, p: Palette) {
+    v.row("tools", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+        field(mut v, "query", "Filter method, host, path, status or note", a.query, p, |move text| { Msg.Query(move text) })
+        filter_button(mut v, p, a.filter, .All, "All")
+        filter_button(mut v, p, a.filter, .Success, "2xx")
+        filter_button(mut v, p, a.filter, .Redirect, "3xx")
+        filter_button(mut v, p, a.filter, .ClientError, "4xx")
+        filter_button(mut v, p, a.filter, .ServerError, "5xx")
+        filter_button(mut v, p, a.filter, .Marked, "Marked")
+        button(mut v, "open", "Open HAR", p, .Normal, .Go(.Open))
+    }
+}
+
+priv fn title_cell(mut v: ui.View<Msg>, name: str, width: ui.Sizing, p: Palette, order: history.Order, column: history.Column) {
+    let selected = order.column == column
+    let arrow = if !selected { "" } else if order.descending { " ↓" } else { " ↑" }
+    let style = v.style(ui.Style {
+        color: .Some(if selected { p.text } else { p.dim }), bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.raised), pad: ui.Insets.zero(), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        text_align: .Some(.Left)
+    })
+    v.button_box(name, "$name$arrow", width, .Fixed(30.0), style, .Sort(column))
+}
+
+priv fn table_head(mut v: ui.View<Msg>, p: Palette, order: history.Order) {
+    v.row("columns", ui.Box { style: surface(mut v, p.surface), pad: ui.Insets.xy(20.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
+        title_cell(mut v, "#", .Fixed(62.0), p, order, .Number)
+        title_cell(mut v, "Method", .Fixed(88.0), p, order, .Method)
+        title_cell(mut v, "Host", .Fixed(180.0), p, order, .Host)
+        title_cell(mut v, "Path", .Fill, p, order, .Path)
+        title_cell(mut v, "Status", .Fixed(75.0), p, order, .Status)
+        title_cell(mut v, "Time", .Fixed(94.0), p, order, .Duration)
+    }
+}
+
+priv fn cell(mut v: ui.View<Msg>, key: str, value: str, width: ui.Sizing, ink: ui.Color) {
+    v.text_box(key, value, width, .Hug, v.style(type_style(ink, 12.5, ui.FACE_MONO)))
+}
+
+priv fn table_row(mut v: ui.View<Msg>, p: Palette, a: Archive, id: u64) {
+    let row = a.rows[id]
+    let code = row.record.response.status
+    let method = row.record.request.method
+    let time = row.record.duration_ms
+    let chosen = a.selected == .Some(id)
+    let style = v.style(ui.Style {
+        bg: .Some(if chosen { p.tint } else { p.base })
+        hover_bg: .Some(if chosen { p.tint } else { p.raised })
+        clip_children: true
+    })
+    v.row_ix(id, ui.Box { h: .Fixed(29.0), style, pad: ui.Insets.xy(20.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
+        let flag = if row.marked { " *" } else { "" }
+        cell(mut v, "id", "${id + 1}$flag", .Fixed(62.0), if chosen { p.accent } else { p.dim })
+        cell(mut v, "method", history.clip(method, 10), .Fixed(88.0), method_color(method, p))
+        cell(mut v, "host", history.clip(row.route.host, 21), .Fixed(180.0), p.dim)
+        cell(mut v, "path", history.clip(row.route.path, 200), .Fill, p.text)
+        cell(mut v, "status", if code == 0 { "—" } else { "$code" }, .Fixed(75.0), status_color(code, p))
+        cell(mut v, "time", if time < 0.0 { "—" } else { "$time ms" }, .Fixed(94.0), p.dim)
+    }
+    v.on_click(.Select(id))
+}
+
+priv fn mode_button(mut v: ui.View<Msg>, p: Palette, side: history.Side, active: history.ViewMode, mode: history.ViewMode, name: str) {
+    button(mut v, name, name, p, if active == mode { .Active } else { .Muted }, .Mode { side, mode })
+}
+
+priv fn inspector(mut v: ui.View<Msg>, p: Palette, a: Archive, side: history.Side) {
+    let request = side == .Request
+    let mode = if request { a.request_mode } else { a.response_mode }
+    let name = if request { "Request" } else { "Response" }
+    v.col(name, ui.Box { h: .Fill, style: surface(mut v, p.surface) }) { mut v =>
+        v.row("bar", ui.Box { align: .Center, gap: 2.0, pad: ui.Insets.xy(12.0, 7.0) }) { mut v =>
+            label(mut v, "name", name, p.text, 14.0, ui.FACE_SEMIBOLD)
+            v.space()
+            mode_button(mut v, p, side, mode, .Pretty, "Pretty")
+            mode_button(mut v, p, side, mode, .Raw, "Raw")
+            mode_button(mut v, p, side, mode, .Headers, "Headers")
+            mode_button(mut v, p, side, mode, .Hex, "Hex")
+            button(mut v, "copy", "Copy", p, .Normal, .Copy(side))
+        }
+        rule(mut v, "divider", p)
+        let text = if request { a.request_text } else { a.response_text }
+        let lines = std.text.lines(text)
+        let line_num = v.style(type_style(p.dim, 12.0, ui.FACE_MONO))
+        let code = v.style(type_style(p.text, 13.0, ui.FACE_MONO))
+        let limit = if lines.len() > 512 { 512u64 } else { lines.len() }
+        v.scroll("body", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets.all(14.0) }) { mut v =>
+            for i in 0..limit {
+                v.row_ix(i, ui.Box { gap: 8.0, align: .Baseline }) { mut v =>
+                    v.text_box("n", "${i+1}", .Fixed(27.0), .Hug, line_num)
+                    v.text_box("text", lines[i], .Fill, .Hug, code)
+                }
+            }
+            if lines.len() > limit { label(mut v, "more", "Preview limited to 512 lines", p.dim, 12.0, ui.FACE_MEDIUM) }
+        }
+    }
+}
+
+fn history_view(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let a = s.archive
+    if a.name == "" {
+        v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 15.0 }) { mut v =>
+            label(mut v, "title", "No history yet", p.text, 24.0, ui.FACE_SEMIBOLD)
+            button(mut v, "open", "Open HAR file", p, .Primary, .Go(.Open))
+            button(mut v, "demo", "Explore example", p, .Plain, .Example)
+        }
+        return
+    }
+    let height = v.height()
+    let size = if height < 630.0 { 5u64 } else if height < 735.0 { 7u64 } else if height < 880.0 { 10u64 } else { 14u64 }
+    let total = a.ids.len()
+    let end = if a.first + size < total { a.first + size } else { total }
+    v.col("history", ui.Box { h: .Fill }) { mut v =>
+        toolbar(a, mut v, p)
+        rule(mut v, "topRule", p)
+        table_head(mut v, p, a.order)
+        rule(mut v, "headRule", p)
+        for i in a.first..end { table_row(mut v, p, a, a.ids[i]) }
+        if total == 0 {
+            label(mut v, "empty", "No matching requests", p.dim, 14.0, ui.FACE_REGULAR)
+        }
+        rule(mut v, "tableRule", p)
+        v.row("pager", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(14.0, 6.0) }) { mut v =>
+            let from = if total > 0 { a.first + 1 } else { 0u64 }
+            label(mut v, "count", "$from–$end of $total", p.dim, 12.0, ui.FACE_MONO)
+            if a.first > 0 { button(mut v, "prev", "Previous", p, .Muted, .PageBy { size, next: false }) }
+            if end < total { button(mut v, "next", "Next", p, .Muted, .PageBy { size, next: true }) }
+            if a.selected is .Some(id) {
+                button(mut v, "mark", if a.rows[id].marked { "Unmark" } else { "Mark" }, p, .Normal, .Mark)
+                field(mut v, "note", "Add a note", a.rows[id].note, p, |move text| { Msg.Note(move text) })
+                button(mut v, "reveal", if a.reveal { "Mask fields" } else { "Reveal fields" }, p, if a.reveal { .Active } else { .Muted }, .Reveal)
+            } else { v.space() }
+            button(mut v, "clear", "Close log", p, .Muted, .Clear)
+        }
+        rule(mut v, "paneRule", p)
+        if a.selected is .Some(_) {
+            v.row("inspectors", ui.Box { h: .Fill }) { mut v =>
+                inspector(mut v, p, a, .Request)
+                v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fill, style: surface(mut v, p.line) })
+                inspector(mut v, p, a, .Response)
+            }
+        } else { v.space() }
+    }
+}

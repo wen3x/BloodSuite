@@ -2,7 +2,12 @@ Package {
     name: "desktop"
     version: "0.0.1"
     entry: "desktop.main"
+    // The event callback provides the native clipboard service. No app-defined C symbols.
+    ffi: Ffi {}
     deps: [
+        Dep { name: "history", caps: [] }
+        Dep { name: "wire", caps: [] }
+        Dep { name: "har", caps: [] }
         Dep { name: "ui.doc", source: .Blood }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
     ]

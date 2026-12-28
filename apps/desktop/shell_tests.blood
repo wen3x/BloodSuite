@@ -36,3 +36,28 @@ test "multiline draft preserves UTF-8 and refuses edits on stale revisions" {
     assert doc.apply(2, .Redo) is .Some(_)
     assert doc.rev() == 3
 }
+
+test "primary O opens the file view, Escape returns to the previous tool" {
+    provide { ui.WindowHost, std.sys.MemFs } {
+        let scene = ui.Scene.open<Msg>(512, 980.0, 620.0)
+        let shell = ui.Window.headless(.Dark)
+        let state = State { page: .Decoder }
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+        scene.input_with(mut state, .Key { key: .Char { ch: 111 }, mods: ui.Mods { cmd: true } }, draw,
+            |mut s, move msg, move cmds| { update(mut s, move msg, move cmds, 0) })
+        assert state.page == .Open
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+        scene.input_with(mut state, .Key { key: .Escape, mods: ui.Mods {} }, draw,
+            |mut s, move msg, move cmds| { update(mut s, move msg, move cmds, 0) })
+        assert state.page == .Decoder
+    }
+}
+
+test "failed imports leave the current session intact" {
+    provide { std.sys.MemFs } {
+        let s = State { archive: example_archive(), path: "not-an-archive.har" }
+        s.open()
+        assert s.page == .Open && s.error != ""
+        assert s.archive.selected == .Some(2) && s.archive.rows.len() == 10
+    }
+}

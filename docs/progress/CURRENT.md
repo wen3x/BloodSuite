@@ -7,3 +7,5 @@ M0 baseline verified. The native shell runs on Debian 13 x86-64 with Blood 0.0.2
 - Tested SQLite migration idempotence, parameter binding and preference recovery after closing and reopening a temporary database.
 - A clean Linux CI run built and rendered the shell. Run `scripts/verify --render` after setup.
 - Next build the interactive workspace and exercise the file and message flows using synthetic data.
+
+M1 and M2 overlap in the first working workspace. File paths and `--demo` open the history. Ctrl+O was verified with an actual X11 key sequence, including typing and importing a synthetic HAR. The inspector, filters, sorting, annotations, text decoder and basic navigation are wired. Remaining work includes the folder browser, durable preferences, cancellable imports, responsive panes and keyboard navigation. There is no live transport in this build.
