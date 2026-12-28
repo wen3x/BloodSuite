@@ -1,0 +1,20 @@
+namespace wire
+
+test "summary URLs keep IPv6 and port but exclude credentials and parameters" {
+    let r = route("https://test:example@[::1]:9443/catalog?q=sample#top")
+    assert r.host == "[::1]:9443"
+    assert r.path == "/catalog"
+    assert route("data:text/plain,example").path == "[other scheme]"
+    assert route("bad url").path == "[invalid URL]"
+}
+
+test "headers keep order, duplicates and original values behind masking" {
+    let headers = [
+        Header { name: "Set-Cookie", value: "first" },
+        Header { name: "Content-Length", value: "42" },
+        Header { name: "set-cookie", value: "second" },
+        Header { name: "X-CSRF-Token", value: "third" }
+    ]
+    assert header_lines(headers, false) == "Set-Cookie: [hidden]\r\nContent-Length: 42\r\nset-cookie: [hidden]\r\nX-CSRF-Token: [hidden]\r\n"
+    assert header_lines(headers, true).contains("set-cookie: second")
+}

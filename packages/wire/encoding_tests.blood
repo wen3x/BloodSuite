@@ -1,0 +1,19 @@
+namespace wire
+
+test "roundtrip common payloads including multibyte and embedded NUL" {
+    for kind in [Encoding.Base64, Encoding.Hex, Encoding.Percent] {
+        for value in ["", "a", "ab", "abc", "Кофе ☕", "A\x00B", "a+b = 1%"] {
+            assert decode(kind, encode(kind, value))? == value
+        }
+    }
+}
+
+test "decode checks UTF-8, padding and escapes" {
+    assert (try decode(.Base64, "Zg=")) is .Err(_)
+    assert (try decode(.Hex, "ff")) is .Err(_)
+    assert (try decode(.Percent, "%gg")) is .Err(_)
+    assert decode(.Percent, "C++")? == "C++"
+    assert encode(.Percent, "+ /") == "%2B%20%2F"
+    assert encode(.Hex, "Hi") == "4869"
+    assert encode(.Base64, "Hi") == "SGk="
+}

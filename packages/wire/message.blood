@@ -1,0 +1,74 @@
+/// Ordered pairs preserve repeated headers. A missing body is distinct from an empty one.
+namespace wire
+
+pub struct Header {
+    name: str
+    value: str
+}
+
+pub struct Body {
+    mime: str = ""
+    content: Option<str> = .None
+    encoding: str = ""
+}
+
+pub struct Request {
+    method: str
+    url: str
+    protocol: str = ""
+    headers: Vec<Header> = []
+    body: Body = Body {}
+}
+
+pub struct Response {
+    status: u64
+    reason: str = ""
+    protocol: str = ""
+    headers: Vec<Header> = []
+    body: Body = Body {}
+}
+
+pub struct Exchange {
+    request: Request
+    response: Response
+    duration_ms: f64 = -1.0
+    started: str = ""
+}
+
+/// Summary rows never include userinfo, the query or the fragment.
+pub struct Route {
+    host: str
+    path: str
+}
+
+pub fn route(url: str) -> Route {
+    let .Ok(parsed) = try std.url.parse(url) else {
+        return Route { host: "", path: "[invalid URL]" }
+    }
+    if parsed.scheme != "http" && parsed.scheme != "https" && parsed.scheme != "ws" && parsed.scheme != "wss" {
+        return Route { host: "", path: "[other scheme]" }
+    }
+    let host = match parsed.port {
+        .Some(port) => "${parsed.host}:$port"
+        .None => parsed.host.clone()
+    }
+    Route { host: move host, path: parsed.path.clone() }
+}
+
+pub fn Header.sensitive(h: Header) -> bool {
+    let name = std.text.lower(h.name.trim())
+    name == "authorization" || name == "proxy-authorization" || name == "cookie"
+        || name == "set-cookie" || name == "x-api-key" || name == "api-key"
+        || name.contains("token") || name.contains("secret")
+}
+
+pub fn header_lines(headers: [Header], reveal: bool) -> str {
+    let text = ""
+    for h in headers {
+        text.push(h.name)
+        text.push(": ")
+        if !reveal && h.sensitive() { text.push("[hidden]") } else { text.push(h.value) }
+        text.push("\r\n")
+    }
+    move text
+}

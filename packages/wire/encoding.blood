@@ -1,0 +1,30 @@
+/// Text conversions shared by the standalone tool and message inspector.
+namespace wire
+
+@derive(Copy, Eq)
+pub enum Encoding { Base64, Hex, Percent }
+
+pub fn encode(kind: Encoding, text: str) -> str {
+    match kind {
+        .Base64 => std.enc.base64_str(text, .Standard)
+        .Hex => std.enc.hex_str(text)
+        .Percent => {
+            let value = ""
+            std.url.encode_component(mut value, text)
+            move value
+        }
+    }
+}
+
+/// Strict UTF-8 output. Never substitute replacement characters for binary input.
+pub fn decode(kind: Encoding, text: str) -> str fails { std.Malformed } {
+    match kind {
+        .Base64 => std.text.from_utf8_slice(std.enc.base64_decode_vec(text, .Standard)?)?
+        .Hex => std.text.from_utf8_slice(std.enc.hex_decode_vec(text)?)?
+        .Percent => {
+            let value = ""
+            std.url.decode_segment(text, mut value)?
+            move value
+        }
+    }
+}
