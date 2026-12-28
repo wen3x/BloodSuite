@@ -1,8 +1,9 @@
 # Current work
 
-M0 in progress on Debian 13 x86-64.
+M0 baseline verified. The native shell runs on Debian 13 x86-64 with Blood 0.0.26, Clang 19 and wgpu-native 29.0.1.1.
 
-- Built the native Blood 0.0.26 shell with Clang 19 and wgpu-native 29.0.1.1.
-- Verified PNG rendering via Mesa software Vulkan, then opened a separate X11 window under Xvfb and closed it with a pointer click.
-- Passed two Blood tests covering workspace bounds and virtual list ranges over 100,000 rows.
-- Next verify the editor and SQLite, automate Linux setup and repeat the checks on a clean tree.
+- Verified PNG rendering through Mesa software Vulkan, then opened a separate X11 window under Xvfb and closed it with a pointer click. The UI native host exercises the FFI boundary.
+- Tested shell layout, virtual list ranges over 100,000 rows, multiline UTF-8 edits, stale revisions, undo and redo.
+- Tested SQLite migration idempotence, parameter binding and preference recovery after closing and reopening a temporary database.
+- A clean Linux CI run built and rendered the shell. Run `scripts/verify --render` after setup.
+- Next build the interactive workspace and exercise the file and message flows using synthetic data.

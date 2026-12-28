@@ -1,4 +1,5 @@
 Workspace {
     toolchain: "0.0.26"
-    members: ["apps/desktop"]
+    members: ["apps/desktop", "packages/*"]
+    grants: [Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }]
 }

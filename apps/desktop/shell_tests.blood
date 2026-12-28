@@ -22,3 +22,17 @@ test "a 100k row history only mounts the visible slice" {
     assert list.shown().end == count
     assert !list.scroll_by(30.0)
 }
+
+test "multiline draft preserves UTF-8 and refuses edits on stale revisions" {
+    let original = "GET / HTTP/1.1\r\nX-Note: привет\r\n\r\n"
+    let doc = ui.doc.Document.new(original.clone(), ui.doc.HistoryLimit {})
+    assert doc.line_count() == 4
+    let range = ui.doc.Selection { anchor: 4, caret: 5 }
+    assert doc.apply(0, .Replace { selection: range, text: "/v1" }) is .Some(_)
+    assert doc.text() == "GET /v1 HTTP/1.1\r\nX-Note: привет\r\n\r\n"
+    assert doc.apply(0, .Undo) is .None
+    assert doc.apply(1, .Undo) is .Some(_)
+    assert doc.text() == original
+    assert doc.apply(2, .Redo) is .Some(_)
+    assert doc.rev() == 3
+}
