@@ -1,0 +1,42 @@
+namespace har
+
+test "preserves duplicate headers, fractional times and encoded payloads" {
+    let source = r#"{"log":{"version":"1.2","entries":[{"startedDateTime":"2026-03-01T10:00:00Z","time":2.5,"request":{"method":"POST","url":"https://localhost/books","httpVersion":"h2","postData":{"text":"","mimeType":"text/plain"}},"response":{"status":201,"headers":[{"name":"link","value":"a"},{"name":"link","value":"b"}],"content":{"mimeType":"application/octet-stream","text":"AAE=","encoding":"base64"}}}]}}"#
+    let rows = parse(source)?
+    assert rows.len() == 1
+    assert rows[0].duration_ms == 2.5
+    assert rows[0].request.body.content is .Some(body) && body == ""
+    assert rows[0].response.headers.len() == 2
+    assert rows[0].response.headers[1].value == "b"
+    assert rows[0].response.body.encoding == "base64"
+}
+
+test "accepts empty logs, ignored vendor data and an absent response body" {
+    assert parse(r#"{"log":{"entries":[]}}"#)?.len() == 0
+    let rows = parse(r#"{"log":{"entries":[{"_vendor":[1,2],"request":{"method":"GET","url":"http://localhost/☕"},"response":{"status":0}}]}} "#)?
+    assert rows[0].response.body.content is .None
+    assert rows[0].request.url == "http://localhost/☕"
+}
+
+test "refuses malformed documents, unexpected versions and trailing data" {
+    for invalid in ["", "{}", "[]", "{", r#"{"log":{"entries":[]}} {}"#, r#"{"log":{"version":"2","entries":[]}}"#, r#"{"log":{"entries":null}}"#] {
+        assert (try parse(invalid)) is .Err(.InvalidLog)
+    }
+}
+
+test "reports the failing entry without returning a partial archive" {
+    let src = r#"{"log":{"entries":[{"request":{"method":"GET","url":"http://localhost"},"response":{"status":200}},{"request":{}}]}}"#
+    assert (try parse(src)) is .Err(.InvalidEntry(2))
+}
+
+test "reads 10000 entries in original order" {
+    let src = r#"{"log":{"entries":["#
+    for i in 0..10_000u64 {
+        if i > 0 { src.push(",") }
+        src.push("{\"request\":{\"method\":\"GET\",\"url\":\"http://localhost/$i\"},\"response\":{\"status\":200}}")
+    }
+    src.push("]}}")
+    let rows = parse(src)?
+    assert rows.len() == 10_000
+    assert rows[9999].request.url == "http://localhost/9999"
+}

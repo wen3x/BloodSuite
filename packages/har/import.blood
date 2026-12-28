@@ -1,0 +1,95 @@
+/// Bounded, read-only projection of a HAR 1.2 log. Keep the order supplied by
+/// the browser, including duplicate fields, partial responses and empty bodies.
+namespace har
+
+pub const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024
+pub const MAX_ENTRIES: u64 = 100_000
+priv const MAX_HEADERS: u64 = 500_000
+
+@derive(Copy, Eq, Show)
+pub enum ImportError {
+    TooLarge
+    InvalidLog
+    InvalidEntry(u64)
+    TooManyEntries
+    TooManyHeaders
+}
+
+priv fn headers(obj: std.json.Cursor, mut remaining: u64) -> Vec<wire.Header> fails { std.json.Bad, ImportError } {
+    let result: Vec<wire.Header> = []
+    let .Some(items) = obj.opt_field("headers")? else { return move result }
+    while items.next_elem()? is .Some(item) {
+        if remaining == 0 { fail ImportError.TooManyHeaders }
+        remaining -= 1
+        result.push(wire.Header {
+            name: item.field("name")?.as_str()?
+            value: item.field("value")?.as_str()?
+        })
+    }
+    move result
+}
+
+priv fn body(obj: std.json.Cursor, key: str) -> wire.Body fails { std.json.Bad } {
+    let .Some(payload) = obj.opt_field(key)? else { return wire.Body {} }
+    wire.Body {
+        mime: payload.str_or("mimeType", "")?
+        content: payload.opt_str("text")?
+        encoding: payload.str_or("encoding", "")?
+    }
+}
+
+priv fn exchange(entry: std.json.Cursor, mut remaining: u64) -> wire.Exchange fails { std.json.Bad, ImportError } {
+    let req = entry.field("request")?
+    let res = entry.field("response")?
+    let request = wire.Request {
+        method: req.field("method")?.as_str()?
+        url: req.field("url")?.as_str()?
+        protocol: req.str_or("httpVersion", "")?
+        headers: headers(req, mut remaining)?
+        body: body(req, "postData")?
+    }
+    let response = wire.Response {
+        status: res.field("status")?.as_u64()?
+        reason: res.str_or("statusText", "")?
+        protocol: res.str_or("httpVersion", "")?
+        headers: headers(res, mut remaining)?
+        body: body(res, "content")?
+    }
+    wire.Exchange {
+        request: move request
+        response: move response
+        duration_ms: entry.f64_or("time", -1.0)?
+        started: entry.str_or("startedDateTime", "")?
+    }
+}
+
+pub fn parse(bytes: [u8]) -> Vec<wire.Exchange> fails { ImportError } {
+    if bytes.len > MAX_ARCHIVE_BYTES { fail .TooLarge }
+    let rows: Vec<wire.Exchange> = []
+    let remaining = MAX_HEADERS
+    try {
+        let docs = std.json.Cursor.new(bytes)
+        let .Some(root) = docs.next_doc()? else { fail ImportError.InvalidLog }
+        if !docs.at_end() { fail ImportError.InvalidLog }
+        let log = root.field("log")?
+        if log.str_or("version", "1.2")? != "1.2" { fail ImportError.InvalidLog }
+        let items = log.field("entries")?
+        while items.next_elem()? is .Some(item) {
+            if rows.len() == MAX_ENTRIES { fail ImportError.TooManyEntries }
+            let record = try {
+                exchange(item, mut remaining)?
+            } catch {
+                std.json.Bad { .. } => fail ImportError.InvalidEntry(rows.len() + 1)
+                _ => ?
+            }
+            if record.request.method == "" || record.request.url == "" || record.response.status > 999 {
+                fail ImportError.InvalidEntry(rows.len() + 1)
+            }
+            rows.push(move record)
+        }
+    } catch {
+        std.json.Bad { .. } => fail .InvalidLog
+        _ => ?
+    }
+    move rows
+}
