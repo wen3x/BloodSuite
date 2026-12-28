@@ -1,0 +1,25 @@
+namespace desktop
+
+@derive(Copy, Eq) enum Msg { Close }
+@derive(Copy) struct State {}
+
+fn draw(_s: State, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(ui.Theme.dark().bg), pad: ui.Insets.all(32.0) })
+    v.col("workspace", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.text("title", "BloodSuite", ui.StyleId.none())
+        v.button("close", "Close", .Close)
+    }
+}
+
+fn on(mut _s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Close => cmds.quit()
+    }
+    move cmds
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        ui.run("BloodSuite", 1180.0, 780.0, State {}, draw, on)
+    }
+}

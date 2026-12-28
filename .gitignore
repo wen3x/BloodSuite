@@ -1,0 +1,9 @@
+/build/
+/.blood/
+/.local/
+*.har
+*.db
+*.db-*
+*.sqlite*
+.env
+.env.*

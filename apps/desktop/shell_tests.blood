@@ -1,0 +1,24 @@
+namespace desktop
+
+test "workspace fills the available window" {
+    let scene = ui.Scene.open<Msg>(64, 960.0, 620.0)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(State {}, mut shell, ui.OutlineText {}, draw)
+    let .Some(bounds) = scene.rect_of(ui.key("workspace")) else { assert false; return }
+    assert bounds.w == 960.0 && bounds.h == 620.0
+}
+
+test "a 100k row history only mounts the visible slice" {
+    let count = 100_000u64
+    let list = ui.VList.from(count, 0, [], [], 600.0, 60.0)
+    for _ in 0..count { assert list.push(30.0, false) }
+    assert list.len() == count
+    assert list.shown().first == 0 && list.shown().end <= 23
+    assert list.scroll_to(50_000 * 30 * 64)
+    let visible = list.shown()
+    assert visible.first <= 50_000 && visible.end > 50_000
+    assert visible.end - visible.first <= 25
+    assert list.scroll_to(100_000 * 30 * 64)
+    assert list.shown().end == count
+    assert !list.scroll_by(30.0)
+}
