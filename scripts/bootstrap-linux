@@ -9,7 +9,7 @@ done
 install -d .local/bin .local/downloads .local/blood
 fetch() {
     local url=$1 file=.local/downloads/${1##*/} sha=$2
-    if ! echo "$sha  $file" | sha256sum --status --check; then
+    if [[ ! -s $file ]] || ! echo "$sha  $file" | sha256sum --status --check; then
         curl --fail --location --show-error --silent --retry 3 "$url" -o "$file"
     fi
     echo "$sha  $file" | sha256sum --check
@@ -22,4 +22,4 @@ tar -xzf .local/downloads/blood-0.0.26-linux-x86_64.tar.gz -C .local/blood
 unzip -qo .local/downloads/wgpu-linux-x86_64-release.zip 'include/*' 'lib/libwgpu_native.so' -d .local
 install -m 755 scripts/wgpu-clang .local/bin/wgpu-clang
 .local/blood/blood --version
-.local/blood/blood --frozen pkg fetch
+.local/blood/blood pkg fetch
