@@ -1,0 +1,23 @@
+namespace desktop
+
+test "file browser orders folders before HARs and never replaces an archive on selection" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("inputs/child")?
+        std.sys.write_text("inputs/one.HAR", "bad")?
+        std.sys.write_text("inputs/readme.txt", "skip")?
+        std.sys.write_text("inputs/.private.har", "skip")?
+        let s = State { archive: example_archive() }
+        s.browse("inputs")
+        assert s.folder.items.len() == 2 && s.folder.items[0].name == "child"
+        s.pick(1)
+        assert s.path == "inputs/one.HAR"
+        assert s.archive.selected == .Some(2)
+        s.accept_path()
+        assert s.error != "" && s.archive.selected == .Some(2)
+        s.folder.hidden = true
+        s.browse("inputs")
+        assert s.folder.items.len() == 3
+        s.pick(0)
+        assert s.folder.path == "inputs/child" && s.path == ""
+    }
+}

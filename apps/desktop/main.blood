@@ -10,6 +10,12 @@ enum Msg {
     Theme
     Example
     Clear
+    HomeFolder
+    WorkingFolder
+    Up
+    Hidden
+    Pick(u64)
+    FilePage(bool)
     Path(str)
     Open
     Query(str)
@@ -36,6 +42,8 @@ struct State {
     light: bool = false
     archive: Archive = Archive {}
     path: str = ""
+    home: str = "."
+    folder: Folder = Folder {}
     error: str = ""
     notice: str = ""
     codec: wire.Encoding = .Base64
@@ -94,7 +102,11 @@ fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui
         .Fullscreen => cmds.fullscreen()
         .Go(page) => {
             s.go(page)
-            if page == .Open { cmds.focus(ui.key("workspace").child("landing").child("panel").child("path")) }
+            if page == .Open {
+                let folder = s.folder.path.clone()
+                s.browse(folder)
+                cmds.focus(ui.key("workspace").child("landing").child("panel").child("path"))
+            }
         }
         .Back => { let page = s.back; s.go(page) }
         .Theme => s.light = !s.light
@@ -108,7 +120,25 @@ fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui
             s.back = .Home
         }
         .Path(text) => { s.path = move text; s.error = "" }
-        .Open => s.open()
+        .HomeFolder => { let home = s.home.clone(); s.browse(home) }
+        .WorkingFolder => s.browse(".")
+        .Up => {
+            let parent = if s.folder.path == "." || s.folder.path.ends_with("..") {
+                std.path.join(s.folder.path, "..")
+            } else { std.path.parent(s.folder.path) ?? "/" }
+            s.browse(parent)
+        }
+        .Hidden => {
+            s.folder.hidden = !s.folder.hidden
+            let folder = s.folder.path.clone()
+            s.browse(folder)
+        }
+        .FilePage(next) => {
+            if next && (s.folder.page + 1) * FILES_PER_PAGE < s.folder.items.len() { s.folder.page += 1 }
+            else if !next && s.folder.page > 0 { s.folder.page -= 1 }
+        }
+        .Pick(i) => s.pick(i)
+        .Open => s.accept_path()
         .Query(text) => { s.archive.query = move text; s.archive.refresh() }
         .Filter(filter) => { s.archive.filter = filter; s.archive.refresh() }
         .Select(id) => s.archive.select(id)
@@ -138,7 +168,8 @@ fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui
 
 pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.SystemFs, std.sys.SystemEnv } {
-        let s = State {}
+        let home = std.sys.Env.var("HOME") ?? "."
+        let s = State { home: home.clone(), folder: Folder { path: move home } }
         if std.sys.Env.arg(0) is .Some(arg) {
             if arg == "--demo" { s.archive = example_archive(); s.page = .History }
             else if !arg.starts_with("--") { s.path = arg.clone(); s.open() }

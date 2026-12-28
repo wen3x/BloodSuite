@@ -58,7 +58,10 @@ priv fn command(mut v: ui.View<Msg>, p: Palette, name: str, hint: str, move msg:
 
 priv fn landing(s: State, mut v: ui.View<Msg>, p: Palette) {
     v.col("landing", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        v.col("panel", ui.Box { w: .Fixed(540.0), gap: 18.0 }) { mut v =>
+        let panel = if s.page == .Open {
+            ui.Box { w: .Fixed(630.0), h: .Fill, max_h: 640.0, gap: 10.0, pad: ui.Insets.xy(0.0, 20.0) }
+        } else { ui.Box { w: .Fixed(540.0), gap: 18.0 } }
+        v.col("panel", panel) { mut v =>
             if s.page == .Home {
                 label(mut v, "tag", "BLOODSUITE   /   WORKSPACE", p.accent, 12.0, ui.FACE_MONO)
                 label(mut v, "title", "Inspect HTTP traffic", p.text, 34.0, ui.FACE_BOLD)
@@ -86,11 +89,7 @@ priv fn landing(s: State, mut v: ui.View<Msg>, p: Palette) {
                 }
                 rule(mut v, "divider", p)
                 if s.page == .Open {
-                    label(mut v, "help", "Enter a local HAR 1.2 file path. Opening replaces the current session.", p.dim, 13.0, ui.FACE_REGULAR)
-                    field(mut v, "path", "Path to archive.har", s.path, p, |move text| { Msg.Path(move text) })
-                    v.on_key(.Enter, ui.Mods {}, .Open)
-                    if s.error != "" { label(mut v, "error", s.error, p.accent, 13.0, ui.FACE_MEDIUM) }
-                    button(mut v, "import", "Open archive", p, .Primary, .Open)
+                    files(s, mut v, p)
                 } else if s.page == .Settings {
                     command(mut v, p, "Appearance", if s.light { "Light   /   Switch to dark" } else { "Dark   /   Switch to light" }, .Theme)
                     label(mut v, "privacy", "Temporary sessions are held in memory. Imports never send requests.", p.dim, 13.0, ui.FACE_REGULAR)

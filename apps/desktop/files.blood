@@ -1,0 +1,115 @@
+/// Linux Blood UI has no native file dialog. This browser reads the directory
+/// only on explicit navigation, and never opens a file just to build a row.
+namespace desktop
+
+struct Folder {
+    path: str = "."
+    items: Vec<std.sys.DirEntry> = []
+    hidden: bool = false
+    page: u64 = 0
+}
+
+const FILES_PER_PAGE: u64 = 48
+
+fn Folder.list(mut f: Folder, path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(entries) = try std.sys.Fs.list(path) else { return false }
+    let items: Vec<std.sys.DirEntry> = []
+    for entry in entries {
+        if entry.name == "." || entry.name == ".." || (!f.hidden && entry.name.starts_with(".")) { continue }
+        if entry.kind == .Dir || (entry.kind == .File && std.text.lower(entry.name).ends_with(".har")) {
+            items.push(entry.clone())
+        }
+    }
+    items.sort_by(|a, b| {
+        if a.kind == b.kind { a.name.cmp(b.name) }
+        else if a.kind == .Dir { .Less } else { .Greater }
+    })
+    f.path = path.clone()
+    f.items = move items
+    f.page = 0
+    true
+}
+
+fn State.browse(mut s: State, path: str) needs { std.sys.Fs } {
+    if s.folder.list(path) {
+        s.path = ""
+        s.error = ""
+    } else {
+        s.error = "Unable to list this directory. Enter a readable path."
+    }
+}
+
+fn State.accept_path(mut s: State) needs { std.sys.Fs } {
+    if s.path == "" {
+        s.error = "Choose a file or enter a path."
+        return
+    }
+    let path = s.path.clone()
+    if (try std.sys.Fs.stat(path)) is .Ok(info) && info.kind == .Dir {
+        s.browse(path)
+    } else {
+        s.open()
+    }
+}
+
+fn State.pick(mut s: State, index: u64) needs { std.sys.Fs } {
+    if index >= s.folder.items.len() { return }
+    let item = s.folder.items[index]
+    let path = std.path.join(s.folder.path, item.name)
+    if item.kind == .Dir {
+        s.browse(path)
+    } else {
+        s.path = move path
+        s.error = ""
+    }
+}
+
+fn files(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let f = s.folder
+    let start = f.page * FILES_PER_PAGE
+    let end = if start + FILES_PER_PAGE < f.items.len() { start + FILES_PER_PAGE } else { f.items.len() }
+    v.row("locations", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        button(mut v, "up", "Up", p, .Normal, .Up)
+        button(mut v, "home", "Home", p, .Normal, .HomeFolder)
+        button(mut v, "cwd", "Current directory", p, .Normal, .WorkingFolder)
+        v.space()
+        button(mut v, "hidden", if f.hidden { "Hide dotfiles" } else { "Show dotfiles" }, p, .Muted, .Hidden)
+    }
+    label(mut v, "folder", history.clip(f.path, 67), p.dim, 12.0, ui.FACE_MONO)
+    let list_style = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(p.line), radius: 8.0 })
+    v.scroll("items", ui.Box { h: .Fill, style: list_style, pad: ui.Insets.all(6.0) }) { mut v =>
+        if end == 0 {
+            label(mut v, "empty", "No folders or HAR files here.", p.dim, 13.0, ui.FACE_REGULAR)
+        }
+        for i in start..end {
+            let item = f.items[i]
+            let directory = item.kind == .Dir
+            let chosen = !directory && s.path == std.path.join(f.path, item.name)
+            let st = v.style(ui.Style {
+                bg: .Some(if chosen { p.tint } else { p.surface })
+                hover_bg: .Some(p.raised), radius: 5.0
+            })
+            v.row_ix(i, ui.Box { h: .Fixed(32.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: st }) { mut v =>
+                let ink = if directory { p.blue } else { p.green }
+                v.text_box("type", if directory { "DIR" } else { "HAR" }, .Fixed(50.0), .Hug, v.style(type_style(ink, 11.0, ui.FACE_MONO)))
+                label(mut v, "name", history.clip(item.name, 58), p.text, 13.0, ui.FACE_MEDIUM)
+            }
+            v.on_click(.Pick(i))
+        }
+    }
+    if f.items.len() > FILES_PER_PAGE {
+        v.row("pages", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            if start > 0 { button(mut v, "previous", "Previous", p, .Normal, .FilePage(false)) }
+            label(mut v, "range", "${start+1}–$end of ${f.items.len()}", p.dim, 12.0, ui.FACE_MONO)
+            if end < f.items.len() { button(mut v, "next", "Next", p, .Normal, .FilePage(true)) }
+        }
+    }
+    field(mut v, "path", "Enter a file or folder path", s.path, p, |move text| { Msg.Path(move text) })
+    v.on_key(.Enter, ui.Mods {}, .Open)
+    if s.error != "" { label(mut v, "error", s.error, p.accent, 13.0, ui.FACE_MEDIUM) }
+    v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        label(mut v, "limit", "HAR 1.2    /    Up to 64 MiB", p.dim, 12.0, ui.FACE_MEDIUM)
+        v.space()
+        button(mut v, "import", "Open archive", p, .Primary, .Open)
+    }
+}
