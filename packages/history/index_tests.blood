@@ -1,0 +1,49 @@
+namespace history
+
+priv fn example(status: u64, duration: f64) -> wire.Exchange {
+    wire.Exchange {
+        request: wire.Request { method: "GET", url: "http://localhost/catalog?key=hidden" }
+        response: wire.Response { status }
+        duration_ms: duration
+    }
+}
+
+test "sorts a projection without moving original rows or leaking query values" {
+    let rows = prepare([example(404, 9.0), example(200, 21.0), example(200, 3.0)])
+    assert select(rows, "hidden", .All, .{}).len() == 0
+    assert select(rows, "  CATALog ", .Success, .{}) == [1u64, 2u64]
+    assert select(rows, "404", .ClientError, .{}) == [0u64]
+    assert select(rows, "", .All, column: .Status) == [1u64, 2u64, 0u64]
+    assert select(rows, "", .All, column: .Duration, descending: true) == [1u64, 0u64, 2u64]
+    assert select(rows, "", .All, descending: true) == [2u64, 1u64, 0u64]
+    assert rows[0].record.response.status == 404
+}
+
+test "notes and marks follow the original even with matching URLs" {
+    let rows = prepare([example(200, 1.0), example(200, 1.0)])
+    rows[1].marked = true
+    rows[1].note = "Recheck"
+    assert select(rows, "CHECK", .Marked, .{}) == [1u64]
+}
+
+test "preview is a separate projection with explicit reveal and binary support" {
+    let data = example(200, 1.0)
+    data.request.headers.push(wire.Header { name: "Cookie", value: "private" })
+    data.response.body = wire.Body { encoding: "base64", content: .Some("/wA=") }
+    let rows = prepare([move data])
+    let redacted = preview(rows[0], .Request, .Raw, false)
+    assert !redacted.contains("private") && !redacted.contains("?key=")
+    assert preview(rows[0], .Request, .Raw, true).contains("Cookie: private")
+    assert preview(rows[0], .Response, .Hex, false) == "ff 00"
+    assert preview(rows[0], .Response, .Pretty, false).contains("Binary")
+    assert preview(rows[0], .Response, .Raw, false).contains("/wA=")
+}
+
+test "formatting never changes the original body and clipping respects UTF-8" {
+    let data = example(200, 1.0)
+    data.response.body.content = .Some("{\"size\":12}")
+    let rows = prepare([move data])
+    assert preview(rows[0], .Response, .Pretty, false).contains("\n")
+    assert preview(rows[0], .Response, .Raw, false).ends_with("{\"size\":12}")
+    assert clip("a☕b", 2) == "a…"
+}

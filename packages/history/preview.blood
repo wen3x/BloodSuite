@@ -1,0 +1,74 @@
+/// Generate display text only on selection changes, never inside the drawing loop.
+namespace history
+
+@derive(Copy, Eq)
+pub enum Side { Request, Response }
+
+@derive(Copy, Eq)
+pub enum ViewMode { Pretty, Raw, Hex, Headers }
+
+pub const PREVIEW_BYTES: u64 = 32_768
+
+pub fn clip(text: str, limit: u64) -> str {
+    if text.len <= limit { return text.clone() }
+    let cut = std.text.floor_char_boundary(text, limit)
+    "${text[..cut]}…"
+}
+
+priv fn hexadecimal(bytes: [u8]) -> str {
+    let count = if bytes.len > 4096 { 4096u64 } else { bytes.len }
+    let out = ""
+    let i = 0u64
+    while i < count {
+        if i > 0 { out.push(if i % 16 == 0 { "\n" } else { " " }) }
+        std.enc.push_hex(mut out, bytes[i..i+1], 1)
+        i += 1
+    }
+    if count < bytes.len { out.push("\n…") }
+    move out
+}
+
+priv fn render_body(body: wire.Body, mode: ViewMode) -> str {
+    let .Some(text) = body.content else { return "[Body not recorded]" }
+    if mode == .Raw { return clip(text, PREVIEW_BYTES) }
+    if body.encoding == "base64" {
+        if text.len > 1_048_576 { return "[Encoded body exceeds the preview limit]" }
+        let .Ok(bytes) = try std.enc.base64_decode_vec(text, .Standard) else { return "[Invalid Base64]" }
+        if mode == .Hex { return hexadecimal(bytes) }
+        let .Ok(decoded) = try std.text.from_utf8_slice(bytes) else { return "[Binary data · open Hex]" }
+        return pretty(decoded)
+    }
+    if mode == .Hex { return hexadecimal(text) }
+    pretty(text)
+}
+
+priv fn pretty(text: str) -> str {
+    if text.len <= PREVIEW_BYTES && (text.trim().starts_with("{") || text.trim().starts_with("[")) {
+        if (try std.json.format_pretty(text)) is .Ok(formatted) { return clip(formatted, PREVIEW_BYTES) }
+    }
+    clip(text, PREVIEW_BYTES)
+}
+
+pub fn preview(row: Row, side: Side, mode: ViewMode, reveal: bool) -> str {
+    if mode == .Pretty || mode == .Hex {
+        if side == .Request { return render_body(row.record.request.body, mode) }
+        return render_body(row.record.response.body, mode)
+    }
+    let out = ""
+    if side == .Request {
+        let req = row.record.request
+        let url = if reveal { clip(req.url, PREVIEW_BYTES) } else { "${row.route.host}${row.route.path}" }
+        out.push("${req.method} $url ${req.protocol}\r\n")
+        out.push(wire.header_lines(req.headers, reveal))
+    } else {
+        let res = row.record.response
+        out.push("${res.protocol} ${res.status} ${res.reason}\r\n")
+        out.push(wire.header_lines(res.headers, reveal))
+    }
+    if mode == .Raw {
+        out.push("\r\n")
+        if side == .Request { out.push(render_body(row.record.request.body, mode)) }
+        else { out.push(render_body(row.record.response.body, mode)) }
+    }
+    clip(out, PREVIEW_BYTES)
+}

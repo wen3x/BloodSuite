@@ -1,0 +1,78 @@
+/// Stable original indexes survive sorting and filtering, including duplicate URLs.
+namespace history
+
+@derive(Copy, Eq)
+pub enum Column { Number, Method, Host, Path, Status, Duration }
+
+@derive(Copy, Eq)
+pub enum Filter { All, Success, Redirect, ClientError, ServerError, Failed, Marked }
+
+@derive(Copy)
+pub struct Order {
+    column: Column = .Number
+    descending: bool = false
+}
+
+pub struct Row {
+    record: wire.Exchange
+    route: wire.Route
+    search: str
+    marked: bool = false
+    note: str = ""
+}
+
+pub fn prepare(move messages: Vec<wire.Exchange>) -> Vec<Row> {
+    let rows = Vec.with_capacity<Row>(messages.len())
+    for record in move messages {
+        let route = wire.route(record.request.url)
+        let search = std.text.lower("${record.request.method} ${route.host} ${route.path} ${record.response.status} ${record.response.body.mime}")
+        rows.push(Row { record: move record, route: move route, search: move search })
+    }
+    move rows
+}
+
+priv fn matches(row: Row, filter: Filter) -> bool {
+    let code = row.record.response.status
+    match filter {
+        .All => true
+        .Success => code / 100 == 2
+        .Redirect => code / 100 == 3
+        .ClientError => code / 100 == 4
+        .ServerError => code / 100 == 5
+        .Failed => code == 0
+        .Marked => row.marked
+    }
+}
+
+priv fn compare(a: Row, b: Row, column: Column) -> std.Ordering {
+    match column {
+        .Number => .Equal
+        .Method => a.record.request.method.cmp(b.record.request.method)
+        .Host => a.route.host.cmp(b.route.host)
+        .Path => a.route.path.cmp(b.route.path)
+        .Status => a.record.response.status.cmp(b.record.response.status)
+        .Duration => {
+            let x = a.record.duration_ms
+            let y = b.record.duration_ms
+            if x < y { .Less } else if x > y { .Greater } else { .Equal }
+        }
+    }
+}
+
+pub fn select(rows: [Row], query: str, filter: Filter, order: Order) -> Vec<u64> {
+    let needle = std.text.lower(query.trim())
+    let ids = Vec.with_capacity<u64>(rows.len)
+    for i in 0..rows.len {
+        let id = if order.column == .Number && order.descending { rows.len - i - 1 } else { i }
+        if matches(rows[id], filter) && (needle == "" || rows[id].search.contains(needle) || std.text.lower(rows[id].note).contains(needle)) {
+            ids.push(id)
+        }
+    }
+    if order.column != .Number {
+        ids.sort_by(|a, b| {
+            if order.descending { compare(rows[b], rows[a], order.column) }
+            else { compare(rows[a], rows[b], order.column) }
+        })
+    }
+    move ids
+}
