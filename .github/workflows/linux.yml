@@ -1,0 +1,32 @@
+name: Linux
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    timeout-minutes: 25
+    steps:
+      - name: Install Linux build and software rendering dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git unzip clang-19 lld-19 libc6-dev libwayland-dev \
+            libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libfreetype-dev \
+            libharfbuzz-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: scripts/bootstrap-linux
+      - name: Check, test, build and render
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+          scripts/verify --render
