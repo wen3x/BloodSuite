@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Install the pinned toolchain and GPU library in the checkout, never in /usr.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ $(uname -sm) == 'Linux x86_64' ]] || { echo 'Expected Linux x86-64' >&2; exit 1; }
+for tool in clang-19 ld.lld-19 curl tar unzip sha256sum git; do
+    command -v "$tool" >/dev/null || { echo "Missing $tool. See docs/development/linux.md" >&2; exit 1; }
+done
+install -d .local/bin .local/downloads .local/blood
+fetch() {
+    local url=$1 file=.local/downloads/${1##*/} sha=$2
+    if ! echo "$sha  $file" | sha256sum --status --check; then
+        curl --fail --location --show-error --silent --retry 3 "$url" -o "$file"
+    fi
+    echo "$sha  $file" | sha256sum --check
+}
+fetch https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz \
+    48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+fetch https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip \
+    95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+tar -xzf .local/downloads/blood-0.0.26-linux-x86_64.tar.gz -C .local/blood
+unzip -qo .local/downloads/wgpu-linux-x86_64-release.zip 'include/*' 'lib/libwgpu_native.so' -d .local
+install -m 755 scripts/wgpu-clang .local/bin/wgpu-clang
+.local/blood/blood --version
+.local/blood/blood --frozen pkg fetch

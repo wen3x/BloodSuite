@@ -1,0 +1,9 @@
+#!/bin/sh
+# Install under <prefix>/bin so Blood can identify the toolchain's include root.
+set -eu
+prefix=$(dirname "$(dirname "$0")")
+case "${1:-}" in
+    -v|--version) exec clang-19 "$@" ;;
+esac
+exec clang-19 -Wno-unused-command-line-argument -DUI_LINUX_HAS_WGPU=1 \
+    -isystem "$prefix/include" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" "$@"

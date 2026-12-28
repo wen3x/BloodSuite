@@ -4,6 +4,8 @@ A native Linux workspace for inspecting HTTP exchanges and debugging your own ap
 
 **Status** · Early development, targeting Linux x86-64. The [roadmap](ROADMAP.md) describes the planned features. See [current progress](docs/progress/CURRENT.md) for what has actually been tested.
 
+[Build and test on Linux](docs/development/linux.md)
+
 ## Design
 
 - Keep sessions local. No accounts or analytics.

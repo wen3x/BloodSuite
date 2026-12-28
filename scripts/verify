@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ -x .local/blood/blood ]]; then
+    export PATH="$PWD/.local/blood:$PATH"
+    export BLOOD_CC="${BLOOD_CC:-$PWD/.local/bin/wgpu-clang}"
+fi
+mkdir -p build
+blood --frozen check
+blood --frozen lint
+blood --frozen test
+blood --frozen build --dev desktop.main -o build/bloodsuite
+if [[ ${1:-} == --render ]]; then
+    output="build/smoke-$$.png"
+    timeout 30 build/bloodsuite --headless-render "$output" --frames 2
+    test -s "$output"
+    mv "$output" build/smoke.png
+fi
