@@ -1,0 +1,181 @@
+/// A small, deterministic application for exercising the request editor. Its
+/// only state is a pair of quantities. This package cannot open a socket.
+namespace store
+
+pub const MAX_BODY: u64 = 8192
+pub const MAX_TARGET: u64 = 256
+
+@derive(Eq)
+pub struct Draft {
+    method: str = "POST"
+    target: str = "/api/v1/cart/items"
+    body: str = r#"{"productId":18,"quantity":2}"#
+}
+
+@derive(Copy, Eq)
+pub struct Cart {
+    priv orbit: u64 = 0
+    priv zenith: u64 = 0
+}
+
+@derive(std.Json)
+priv struct AddItem {
+    productId: u64
+    quantity: u64
+}
+
+@derive(std.Json)
+priv struct EditItem {
+    quantity: u64
+}
+
+@derive(std.Json)
+priv struct Item {
+    id: u64
+    name: str
+    price: u64
+    stock: u64
+}
+
+@derive(std.Json)
+priv struct Catalog {
+    products: Vec<Item>
+}
+
+@derive(std.Json)
+priv struct Line {
+    productId: u64
+    name: str
+    quantity: u64
+    amount: u64
+}
+
+@derive(std.Json)
+priv struct Receipt {
+    items: Vec<Line>
+    total: u64
+    currency: str
+}
+
+pub fn Draft.issue(d: Draft) -> str {
+    if d.method != "GET" && d.method != "POST" && d.method != "PATCH" && d.method != "DELETE" {
+        return "Choose GET, POST, PATCH or DELETE."
+    }
+    if d.target.len > MAX_TARGET || !d.target.starts_with("/api/v1/") {
+        return "Use a Store API path beginning with /api/v1/."
+    }
+    let bytes: [u8] = d.target
+    for ch in bytes {
+        if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+            || ch == '/' || ch == '-' || ch == '_' { continue }
+        return "Use letters, digits, hyphens, underscores and slashes in the path."
+    }
+    if d.body.len > MAX_BODY { return "The example accepts up to 8 KiB." }
+    if (d.method == "GET" || d.method == "DELETE") && d.body != "" { return "Clear the body for this method." }
+    ""
+}
+
+priv fn orbit() -> Item { Item { id: 18, name: "Orbit", price: 49, stock: 7 } }
+priv fn zenith() -> Item { Item { id: 42, name: "Zenith", price: 92, stock: 4 } }
+
+pub fn Draft.request(d: Draft, port: u16) -> wire.Request {
+    let host = "127.0.0.1:$port"
+    let headers: Vec<wire.Header> = [wire.Header { name: "Host", value: host.clone() }, wire.Header { name: "Accept", value: "application/json" }]
+    let body = wire.Body {}
+    if d.method == "POST" || d.method == "PATCH" {
+        headers.push(wire.Header { name: "Content-Type", value: "application/json" })
+        headers.push(wire.Header { name: "Content-Length", value: "${d.body.len}" })
+        body = wire.Body { mime: "application/json", content: .Some(d.body.clone()) }
+    }
+    wire.Request {
+        method: d.method.clone(), url: "http://$host${d.target}", protocol: "HTTP/1.1"
+        headers: move headers, body: move body
+    }
+}
+
+pub fn reply(status: u64, move text: str) -> wire.Response {
+    let reason = match status {
+        200 => "OK"
+        201 => "Created"
+        400 => "Bad Request"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        409 => "Conflict"
+        422 => "Unprocessable Content"
+        499 => "Cancelled"
+        503 => "Service Unavailable"
+        504 => "Gateway Timeout"
+        _ => ""
+    }
+    wire.Response {
+        status, reason, protocol: "HTTP/1.1"
+        headers: [
+            wire.Header { name: "Content-Type", value: "application/json" },
+            wire.Header { name: "Content-Length", value: "${text.len}" },
+        ]
+        body: wire.Body { mime: "application/json", content: .Some(move text) }
+    }
+}
+
+priv fn unavailable() -> wire.Response { reply(404, r#"{"error":"Unknown product or route"}"#) }
+priv fn unsupported() -> wire.Response { reply(405, r#"{"error":"Method not allowed for this route"}"#) }
+priv fn quantity_issue() -> wire.Response { reply(422, r#"{"error":"Quantity must be a positive integer"}"#) }
+
+priv fn Cart.receipt(c: Cart) -> str {
+    let items: Vec<Line> = []
+    let total = 0u64
+    for item in [orbit(), zenith()] {
+        let n = if item.id == 18 { c.orbit } else { c.zenith }
+        if n == 0 { continue }
+        let amount = n * item.price
+        total += amount
+        items.push(Line { productId: item.id, name: item.name.clone(), quantity: n, amount })
+    }
+    std.json.encode(Receipt { items: move items, total, currency: "EUR" })
+}
+
+priv fn Cart.change(mut c: Cart, id: u64, count: u64, add: bool) -> wire.Response {
+    if count == 0 { return quantity_issue() }
+    if id != 18 && id != 42 { return unavailable() }
+    let stock = if id == 18 { orbit().stock } else { zenith().stock }
+    let before = if id == 18 { c.orbit } else { c.zenith }
+    if !add && before == 0 { return reply(404, r#"{"error":"Item is not in the cart"}"#) }
+    let base = if add { before } else { 0u64 }
+    if count > stock.saturating_sub(base) { return reply(409, r#"{"error":"Insufficient stock"}"#) }
+    if id == 18 { c.orbit = base + count } else { c.zenith = base + count }
+    reply(if add { 201u64 } else { 200u64 }, c.receipt())
+}
+
+pub fn Cart.apply(mut c: Cart, d: Draft) -> wire.Response {
+    if d.issue() != "" { return reply(400, r#"{"error":"Invalid Store API request"}"#) }
+    match d.target {
+        "/api/v1/catalog" => {
+            if d.method != "GET" { return unsupported() }
+            reply(200, std.json.encode(Catalog { products: [orbit(), zenith()] }))
+        }
+        "/api/v1/products/18" | "/api/v1/products/42" => {
+            if d.method != "GET" { return unsupported() }
+            let product = if d.target.ends_with("/18") { orbit() } else { zenith() }
+            reply(200, std.json.encode(product))
+        }
+        "/api/v1/cart" => {
+            if d.method == "DELETE" { c = Cart {} }
+            else if d.method != "GET" { return unsupported() }
+            reply(200, c.receipt())
+        }
+        "/api/v1/cart/items" => {
+            if d.method != "POST" { return unsupported() }
+            let .Ok(input) = try std.json.decode<AddItem>(d.body) else {
+                return reply(422, r#"{"error":"Expected productId and quantity as positive integers"}"#)
+            }
+            c.change(input.productId, input.quantity, true)
+        }
+        "/api/v1/cart/items/18" | "/api/v1/cart/items/42" => {
+            if d.method != "PATCH" { return unsupported() }
+            let .Ok(input) = try std.json.decode<EditItem>(d.body) else { return quantity_issue() }
+            let id = if d.target.ends_with("/18") { 18u64 } else { 42u64 }
+            c.change(id, input.quantity, false)
+        }
+        _ => unavailable()
+    }
+}

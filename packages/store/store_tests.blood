@@ -1,0 +1,51 @@
+namespace store
+
+priv fn read(path: str) -> Draft { Draft { method: "GET", target: path.clone(), body: "" } }
+
+test "catalog, additions, updates and reset yield correct receipts" {
+    let c = Cart {}
+    let catalog = c.apply(read("/api/v1/catalog"))
+    assert catalog.status == 200 && catalog.body.content is .Some(data) && data.contains("Orbit") && data.contains("Zenith")
+    let first = c.apply(Draft {})
+    assert first.status == 201 && first.body.content is .Some(data) && data.contains("\"total\":98")
+    let second = c.apply(Draft { body: r#"{"productId":42,"quantity":1}"# })
+    assert second.body.content is .Some(data) && data.contains("\"total\":190")
+    let updated = c.apply(Draft { method: "PATCH", target: "/api/v1/cart/items/18", body: r#"{"quantity":3}"# })
+    assert updated.status == 200 && updated.body.content is .Some(data) && data.contains("\"total\":239")
+    let reset = c.apply(Draft { method: "DELETE", target: "/api/v1/cart", body: "" })
+    assert reset.status == 200 && c == Cart {}
+}
+
+test "invalid edits, unknown paths and overflow leave the cart intact" {
+    let c = Cart {}
+    let _ = c.apply(Draft {})
+    let before = c
+    assert c.apply(Draft { body: "{" }).status == 422
+    assert c.apply(Draft { body: r#"{"productId":18,"quantity":0}"# }).status == 422
+    assert c.apply(Draft { body: r#"{"productId":18,"quantity":18446744073709551615}"# }).status == 409
+    assert c.apply(Draft { body: r#"{"productId":42,"quantity":5}"# }).status == 409
+    assert c.apply(Draft { body: r#"{"productId":91,"quantity":2}"# }).status == 404
+    assert c.apply(read("/api/v1/unknown")).status == 404
+    assert c.apply(read("/api/v1/cart/items")).status == 405
+    assert c == before
+}
+
+test "the local store only accepts its own paths, verbs and bounded inputs" {
+    for bad in ["https://example.test/", "//example.test/", "/api/v1/../", "/api/v1/?q", "/api/v1/ok\r\n"] {
+        assert Draft { target: bad.clone() }.issue() != ""
+    }
+    assert Draft { method: "GET" }.issue() != ""
+    assert Draft { method: "OTHER" }.issue() != ""
+    assert Draft { body: std.text.repeat("a", MAX_BODY + 1) }.issue() != ""
+    assert Draft {}.issue() == ""
+}
+
+test "recorded requests use the loopback authority and UTF-8 byte lengths" {
+    let d = Draft { body: "ввод" }
+    let req = d.request(18080)
+    assert req.url == "http://127.0.0.1:18080/api/v1/cart/items"
+    assert req.headers[3].name == "Content-Length" && req.headers[3].value == "8"
+    assert req.body.content == .Some("ввод")
+    let empty = read("/api/v1/cart").request(19090)
+    assert empty.headers.len() == 2 && empty.body.content is .None
+}
