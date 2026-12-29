@@ -196,7 +196,8 @@ fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+    provide { ui.WindowHost, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemStdio } {
+        if cli() is .Some(code) { return code }
         let home = std.sys.Env.var("HOME") ?? "."
         let s = State { home: home.clone(), folder: Folder { path: move home } }
         s.preferences = settings_path(s.home, std.sys.Env.var_non_empty("XDG_CONFIG_HOME"))

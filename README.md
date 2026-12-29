@@ -18,6 +18,10 @@ Drag the divider between Request and Response to adjust the inspector. Theme and
 
 The current workspace works offline. Imports are limited to 64 MiB, 100,000 entries and 500,000 headers. Raw views reconstruct the recorded fields, they are not byte-exact network captures. Common sensitive headers and URL parameters are hidden by default. **Bodies, paths and custom headers may still contain secrets.** Inspect the preview before copying it. Do not share real logs in issues.
 
+## Validate a local archive
+
+`build/bloodsuite --check-har path/to/archive.har [FILTER]` prints a JSON object with `entries`, `matches`, `load_us` and `filter_us`. It exits with code 0 on success, 1 for a file or format error and 2 for a missing path. It skips the desktop and settings. Avoid putting private search terms in your shell history.
+
 ## Design
 
 - Keep sessions local. No accounts or analytics.

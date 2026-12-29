@@ -44,7 +44,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             if s.archive.name != "" { label(mut v, "archive", " /   ${history.clip(s.archive.name, 32)}", p.dim, 12.0, ui.FACE_REGULAR) }
             v.space()
             if s.notice != "" { label(mut v, "notice", s.notice, p.green, 12.0, ui.FACE_MEDIUM) }
-            label(mut v, "version", "BloodSuite   0.0.1", p.dim, 11.0, ui.FACE_MONO)
+            label(mut v, "version", "BloodSuite   $VERSION", p.dim, 11.0, ui.FACE_MONO)
         }
     }
 }

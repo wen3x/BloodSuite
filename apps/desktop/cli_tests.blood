@@ -1,0 +1,11 @@
+namespace desktop
+
+test "headless archive check returns counts and timings without path or request data" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.write_text("private.har", r#"{"log":{"entries":[{"request":{"method":"POST","url":"https://localhost/new?key=private"},"response":{"status":201}}]}}"#)?
+        let .Ok(summary) = check_har("private.har", "NEW") else { assert false; return }
+        assert summary == "{\"entries\":1,\"matches\":1,\"load_us\":0,\"filter_us\":0}\n"
+        assert check_har("private.har", "private") is .Ok(other) && other.contains("\"matches\":0")
+        assert check_har("unavailable.har", "private") is .Err(reason) && !reason.contains("unavailable")
+    }
+}

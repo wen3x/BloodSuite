@@ -38,3 +38,16 @@ A successful [Linux workflow](https://github.com/wen3x/BloodSuite/actions/workfl
 To build that archive locally, install `patchelf` and run `scripts/package-linux` after verification. This produces a revision-labelled tarball and SHA-256 file under `build/`. The binary looks for wgpu-native relative to its own location. Extract the entire folder before launching. The packaged runtime targets Debian 13 or a compatible system. It still requires a display, a Vulkan driver, Wayland/X11 libraries, FreeType, HarfBuzz and Fontconfig.
 
 For an optimized build, replace the development executable with `blood --frozen build desktop.main -o build/bloodsuite` using the environment above, then repeat the smoke and packaging checks. The `dev` suffix means a development snapshot, independent of compiler optimization level.
+
+## Reproduce the import benchmark
+
+With a fresh build and Python 3, run `scripts/bench-har` at the repository root. Add `--runs 5 --sizes 1000 10000 100000` to change the sample. The script generates deterministic HARs in a temporary directory, starts a new process per sample and verifies both the imported count and the expected matches for `items/9`. Python is only a development dependency for this script.
+
+The initial development build used Blood 0.0.26 on an x86-64 Linux guest with an AMD EPYC 9V74, a two-core CPU quota and an 8 GiB memory limit. Medians of three trials with warm filesystem caches follow.
+
+| Entries | HAR bytes | Read and index | Filter |
+| ---: | ---: | ---: | ---: |
+| 10,000 | 2,827,817 | 177.03 ms | 1.39 ms |
+| 100,000 | 28,477,817 | 1,714.80 ms | 15.46 ms |
+
+The monotonic timer covers reading, decoding, indexing and the first pair of previews. Filtering covers one substring search over the resulting history. Process startup, window setup, rendering and persistent project storage are outside the timed interval. Real browsers can produce much larger or more deeply nested entries.
