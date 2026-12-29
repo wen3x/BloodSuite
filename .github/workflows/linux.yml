@@ -18,7 +18,7 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates curl git unzip clang-19 lld-19 libc6-dev libwayland-dev \
+            ca-certificates curl git unzip patchelf clang-19 lld-19 libc6-dev libwayland-dev \
             libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libfreetype-dev \
             libharfbuzz-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
       - uses: actions/checkout@v6
@@ -30,3 +30,25 @@ jobs:
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
           scripts/verify --render
+      - name: Verify the relocatable archive
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
+          scripts/package-linux
+          cd build
+          sha256sum --check ./*.tar.gz.sha256
+          target="$(mktemp -d)"
+          tar -xzf ./bloodsuite-*.tar.gz -C "$target"
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+          timeout 30 "$target"/bloodsuite-*/bloodsuite --demo --headless-render "$target/test.png" --frames 2
+          test -s "$target/test.png"
+      - name: Save a development snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodsuite-linux-x86_64
+          path: |
+            build/bloodsuite-*.tar.gz
+            build/bloodsuite-*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

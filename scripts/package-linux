@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Package the artifact just built by scripts/verify or an optimized build.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+command -v patchelf >/dev/null || { echo 'Install patchelf first' >&2; exit 1; }
+input=build/bloodsuite
+version=$(sed -n 's/^ *version: "\([^"]*\)".*/\1/p' apps/desktop/package.blood)
+sha=$(git rev-parse --short=12 HEAD)
+name="bloodsuite-$version-dev-$sha-linux-x86_64"
+stage=$(mktemp -d "$PWD/build/pack.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+dir="$stage/$name"
+mkdir -p "$dir/lib" "$dir/licenses/blood"
+install -m 755 "$input" "$dir/bloodsuite"
+install -m 644 .local/lib/libwgpu_native.so "$dir/lib/"
+install -m 644 packaging/linux/README.txt LICENSE "$dir/"
+install -m 644 packaging/linux/wgpu-native.LICENSE "$dir/licenses/"
+install -m 644 .local/blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$dir/licenses/blood/"
+git rev-parse HEAD > "$dir/REVISION"
+patchelf --set-rpath '$ORIGIN/lib' "$dir/bloodsuite"
+# Exclude toolchain search paths when checking that the artifact relocates.
+deps=$(env -u LD_LIBRARY_PATH ldd "$dir/bloodsuite")
+if grep -F 'not found' <<< "$deps" || ! grep -Fq "$dir/lib/libwgpu_native.so" <<< "$deps"; then
+    echo "$deps" >&2
+    exit 1
+fi
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git log -1 --format=%ct)" \
+    -C "$stage" -czf "build/$name.tar.gz" "$name"
+cd build
+sha256sum "$name.tar.gz" | tee "$name.tar.gz.sha256"
