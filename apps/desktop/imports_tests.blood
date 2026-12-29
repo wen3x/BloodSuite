@@ -1,0 +1,46 @@
+namespace desktop
+
+test "background imports swap a complete archive exactly once" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.write_text("test.har", r#"{"log":{"entries":[{"request":{"method":"GET","url":"https://localhost/new"},"response":{"status":200}}]}}"#)?
+        let jobs = Imports.new()
+        defer Imports.release(move jobs)
+        let s = State { page: .Open, path: "test.har", archive: example_archive() }
+        let effects = update_imports(mut s, .Open, ui.Cmds.new<Msg>(), 0, jobs)
+        assert s.loading && s.ticket == 1 && effects.len() == 1 && s.archive.name != "test.har"
+        let .Ok(job) = jobs.input.try_recv() else { assert false; return }
+        jobs.read(job)
+        assert s.archive.selected == .Some(2)
+        let _ = update_imports(mut s, .PollImport(1), move effects, 0, jobs)
+        assert !s.loading && s.page == .History && s.archive.name == "test.har"
+        assert s.archive.rows.len() == 1 && s.archive.rows[0].route.path == "/new"
+        jobs.stop()
+    }
+}
+
+test "cancel and reopen ignores stale polls, jobs and completions" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed } {
+        let jobs = Imports.new()
+        defer Imports.release(move jobs)
+        let s = State { page: .Open, path: "old.har", archive: example_archive() }
+        let _ = update_imports(mut s, .Open, ui.Cmds.new<Msg>(), 0, jobs)
+        let .Ok(old) = jobs.input.try_recv() else { assert false; return }
+        let _ = update_imports(mut s, .CancelImport, ui.Cmds.new<Msg>(), 0, jobs)
+        assert !s.loading && s.archive.selected == .Some(2)
+        s.path = "new.har"
+        let _ = update_imports(mut s, .Open, ui.Cmds.new<Msg>(), 0, jobs)
+        assert s.loading && s.ticket == 2
+        jobs.read(old)
+        assert jobs.output.try_recv() is .Err(.Empty)
+        let late = Completion { id: 1, result: .Ok(Archive { name: "stale" }) }
+        assert jobs.output.try_send(move late) is .Ok(_)
+        let _ = update_imports(mut s, .PollImport(1), ui.Cmds.new<Msg>(), 0, jobs)
+        let effects = update_imports(mut s, .PollImport(2), ui.Cmds.new<Msg>(), 0, jobs)
+        assert s.loading && s.archive.selected == .Some(2) && effects.len() == 1
+        let .Ok(job) = jobs.input.try_recv() else { assert false; return }
+        jobs.read(job)
+        let _ = update_imports(mut s, .PollImport(2), ui.Cmds.new<Msg>(), 0, jobs)
+        assert !s.loading && s.page == .Open && s.error != "" && s.archive.selected == .Some(2)
+        jobs.stop()
+    }
+}

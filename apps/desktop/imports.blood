@@ -1,0 +1,120 @@
+/// One background reader. A generation guards both progress and completion
+/// so a late result cannot replace the log after cancellation or navigation.
+namespace desktop
+
+struct ImportJob {
+    id: u64
+    path: str
+}
+
+struct Completion {
+    id: u64
+    result: Result<Archive, str>
+}
+
+@derive(Copy)
+struct Progress {
+    id: u64 = 0
+    count: u64 = 0
+}
+
+struct Imports {
+    input: std.sync.Channel<ImportJob>
+    output: std.sync.Channel<Completion>
+    progress: std.sync.Mutex<Progress>
+}
+
+fn Imports.new() -> Imports {
+    Imports {
+        input: std.sync.Channel.new<ImportJob>(1)
+        output: std.sync.Channel.new<Completion>(1)
+        progress: std.sync.Mutex.new(Progress {})
+    }
+}
+
+fn Imports.cancel(jobs: Imports) {
+    jobs.progress.with { mut status => status.id = 0 }
+    let _ = jobs.input.try_recv()
+    let _ = jobs.output.try_recv()
+}
+
+fn Imports.stop(jobs: Imports) {
+    jobs.cancel()
+    std.sync.Channel.close(jobs.input)
+    std.sync.Channel.close(jobs.output)
+}
+
+fn Imports.release(move jobs: Imports) {
+    let Imports { input, output, progress } = move jobs
+    std.sync.Channel.release(move input)
+    std.sync.Channel.release(move output)
+    let _ = std.sync.Mutex.into_inner(move progress)
+}
+
+fn Imports.start(jobs: Imports, id: u64, path: str) -> bool {
+    jobs.cancel()
+    jobs.progress.with { mut status => status = Progress { id } }
+    jobs.input.try_send(ImportJob { id, path: path.clone() }) is .Ok(_)
+}
+
+fn Imports.read(jobs: Imports, job: ImportJob) needs { std.sys.Fs } {
+    let id = job.id
+    let result = load_monitored(job.path, |count| {
+        jobs.progress.with { mut status =>
+            let current = status.id == id
+            if current { status.count = count }
+            current
+        }
+    })
+    let current = jobs.progress.with { mut status => status.id == id }
+    if current { let _ = jobs.output.send(Completion { id, result: move result }) }
+}
+
+fn Imports.run(jobs: Imports) needs { std.sys.Fs } {
+    loop {
+        let .Ok(job) = try jobs.input.recv() else { break }
+        jobs.read(job)
+    }
+}
+
+fn State.poll_import(mut s: State, jobs: Imports, id: u64, mut cmds: ui.Cmds<Msg>) {
+    if !s.loading || id != s.ticket { return }
+    loop {
+        match move std.sync.Channel.try_recv<Completion>(jobs.output) {
+            .Ok(Completion { id: tag, result: finished }) => {
+                if tag != id { continue }
+                s.loading = false
+                s.finish_import(move finished)
+                return
+            }
+            .Err(.Closed) => {
+                s.loading = false
+                s.error = "Import worker stopped."
+                return
+            }
+            .Err(.Empty) => break
+        }
+    }
+    s.processed = jobs.progress.with { mut status => status.count }
+    cmds.after(std.time.millis(60), .PollImport(id))
+}
+
+fn update_imports(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64, jobs: Imports) -> ui.Cmds<Msg>
+    needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    if msg is .PollImport(id) {
+        s.poll_import(jobs, id, mut cmds)
+        return move cmds
+    }
+    let loading = s.loading
+    let effects = update(mut s, move msg, move cmds, host)
+    if loading && !s.loading { jobs.cancel() }
+    if s.loading && !loading {
+        if jobs.start(s.ticket, s.path) {
+            effects.after(std.time.millis(30), .PollImport(s.ticket))
+        } else {
+            s.loading = false
+            s.error = "Import worker unavailable."
+        }
+    }
+    move effects
+}

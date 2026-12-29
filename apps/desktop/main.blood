@@ -20,6 +20,8 @@ enum Msg {
     FilePage(bool)
     Path(str)
     Open
+    PollImport(u64)
+    CancelImport
     Query(str)
     Filter(history.Filter)
     Select(u64)
@@ -50,6 +52,9 @@ struct State {
     drag_start: u64 = 50
     archive: Archive = Archive {}
     path: str = ""
+    ticket: u64 = 0
+    loading: bool = false
+    processed: u64 = 0
     home: str = "."
     folder: Folder = Folder {}
     error: str = ""
@@ -62,12 +67,17 @@ struct State {
 fn State.go(mut s: State, page: Page) {
     if s.page == .History || s.page == .Home || s.page == .Decoder { s.back = s.page }
     s.page = page
+    s.loading = false
     s.error = ""
     s.notice = ""
 }
 
 fn State.open(mut s: State) needs { std.sys.Fs } {
     let result = load_archive(s.path)
+    s.finish_import(move result)
+}
+
+fn State.finish_import(mut s: State, move result: Result<Archive, str>) {
     match move result {
         .Ok(a) => {
             s.archive = move a
@@ -148,7 +158,13 @@ fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui
             else if !next && s.folder.page > 0 { s.folder.page -= 1 }
         }
         .Pick(i) => s.pick(i)
-        .Open => s.accept_path()
+        .Open => { if !s.loading { s.accept_path() } }
+        .PollImport(_) => ()
+        .CancelImport => {
+            s.loading = false
+            s.error = "Import cancelled"
+            cmds.focus(ui.key("workspace").child("landing").child("panel").child("path"))
+        }
         .Query(text) => { s.archive.query = move text; s.archive.refresh() }
         .Filter(filter) => { s.archive.filter = filter; s.archive.refresh() }
         .Select(pos) => s.archive.focus_row(pos)
@@ -199,9 +215,22 @@ pub fn main() -> u8 {
         defer sh.close()
         let scene = ui.Scene.open<Msg>(512, 1230.0, 812.0)
         let id = sh.host_handle()
-        sh.run_with(mut scene, mut s, 16, draw, |mut state, move msg, move cmds| {
-            provide { std.sys.SystemFs, std.sys.Clock.Live, ui.WindowHost } { update(mut state, move msg, move cmds, id) }
-        })
+        let jobs = Imports.new()
+        defer Imports.release(move jobs)
+        provide { std.tasks.PoolTasks } {
+            scope {
+                let reader = fork {
+                    provide { std.sys.SystemFs } { jobs.run() }
+                }
+                sh.run_with(mut scene, mut s, 16, draw, |mut state, move msg, move cmds| {
+                    provide { std.sys.SystemFs, std.sys.Clock.Live, ui.WindowHost } {
+                        update_imports(mut state, move msg, move cmds, id, jobs)
+                    }
+                })
+                jobs.stop()
+                std.tasks.Task.join_ok(move reader)
+            }
+        }
         0
     }
 }

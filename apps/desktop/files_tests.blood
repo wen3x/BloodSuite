@@ -13,7 +13,9 @@ test "file browser orders folders before HARs and never replaces an archive on s
         assert s.path == "inputs/one.HAR"
         assert s.archive.selected == .Some(2)
         s.accept_path()
-        assert s.error != "" && s.archive.selected == .Some(2)
+        assert s.loading && s.archive.selected == .Some(2)
+        s.open()
+        assert !s.loading && s.error != "" && s.archive.selected == .Some(2)
         s.folder.hidden = true
         s.browse("inputs")
         assert s.folder.items.len() == 3
