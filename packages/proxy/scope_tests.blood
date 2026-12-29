@@ -53,3 +53,18 @@ test "reject destination changes, unfilled paths, invalid query encoding and sen
         assert (try scope.check("GET", path, "")) is .Err(_)
     }
 }
+
+test "a manual profile permits one method and one local path without a specification" {
+    let endpoint = Scope.single("POST", "/v1/notes", "4001")?
+    assert endpoint.path == "/v1/notes" && endpoint.port == 4001 && endpoint.methods() == "POST"
+    let req = endpoint.request("POST", "/v1/notes?limit=1", "{}")?
+    assert req.url == "http://127.0.0.1:4001/v1/notes?limit=1"
+    assert (try endpoint.check("GET", "/v1/notes", "")) is .Err(.Method)
+    assert (try endpoint.request("POST", "/v1/other", "{}")) is .Err(.Path)
+    assert (try Scope.single("TRACE", "/v1", "4001")) is .Err(.Method)
+    assert (try Scope.single("GET", "/v1", "localhost:4001")) is .Err(.Port)
+    for path in ["", "http://example.test", "//example.test", "/notes?a=1", "/notes#frag", "/notes/{id}",
+        "/__bloodsuite", "/__bloodsuite/client.js", "/a/..", "/a/./b", "/a/%0a", "/a b"] {
+        assert (try Scope.single("GET", path, "4001")) is .Err(.Path)
+    }
+}

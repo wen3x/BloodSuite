@@ -37,6 +37,7 @@ priv fn number(value: str) -> u16 fails { Error } {
 
 priv fn safe_path(path: str) -> bool {
     if !path.starts_with("/") || path.len > openapi.MAX_PATH || path.contains("//") { return false }
+    if path == "/__bloodsuite" || path.starts_with("/__bloodsuite/") { return false }
     if path.contains("/../") || path.contains("/./") || path.ends_with("/..") || path.ends_with("/.") { return false }
     let bytes: [u8] = path
     for ch in bytes {
@@ -48,6 +49,15 @@ priv fn safe_path(path: str) -> bool {
 
 priv fn local_method(name: str) -> bool {
     name == "GET" || name == "POST" || name == "PUT" || name == "PATCH" || name == "DELETE"
+}
+
+/// Configure one explicitly chosen method and concrete local path when no
+/// OpenAPI document is available. Query values belong to individual calls.
+pub fn Scope.single(method: str, path: str, port: str) -> Scope fails { Error } {
+    let upstream = number(port)?
+    if !local_method(method) { fail .Method }
+    if !safe_path(path) { fail .Path }
+    Scope { port: upstream, path: path.clone(), verbs: [method.clone()] }
 }
 
 pub fn Scope.for_operation(spec: openapi.Spec, id: u64, target: str, port: str) -> Scope fails { Error } {
