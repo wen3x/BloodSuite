@@ -15,6 +15,16 @@ test "headers keep order, duplicates and original values behind masking" {
         Header { name: "set-cookie", value: "second" },
         Header { name: "X-CSRF-Token", value: "third" }
     ]
-    assert header_lines(headers, false) == "Set-Cookie: [hidden]\r\nContent-Length: 42\r\nset-cookie: [hidden]\r\nX-CSRF-Token: [hidden]\r\n"
-    assert header_lines(headers, true).contains("set-cookie: second")
+    assert header_lines(headers, false, 1024) == "Set-Cookie: [hidden]\r\nContent-Length: 42\r\nset-cookie: [hidden]\r\nX-CSRF-Token: [hidden]\r\n"
+    assert header_lines(headers, true, 1024).contains("set-cookie: second")
+}
+
+test "bounded previews never split a character or include a private redirect" {
+    let headers = [
+        Header { name: "Location", value: "https://localhost/?example=private" },
+        Header { name: "Other", value: "тест" }
+    ]
+    assert header_lines(headers, false, 1024) == "Location: [hidden]\r\nOther: тест\r\n"
+    assert header_lines(headers[1..], true, 10) == "Other: т…"
+    assert header_lines(headers, true, 0) == "…"
 }

@@ -9,8 +9,8 @@ pub enum ViewMode { Pretty, Raw, Hex, Headers }
 
 pub const PREVIEW_BYTES: u64 = 32_768
 
-pub fn clip(text: str, limit: u64) -> str {
-    if text.len <= limit { return text.clone() }
+pub fn clip(text: view str, limit: u64) -> str {
+    if text.len <= limit { return text.to_owned() }
     let cut = std.text.floor_char_boundary(text, limit)
     "${text[..cut]}…"
 }
@@ -30,7 +30,6 @@ priv fn hexadecimal(bytes: [u8]) -> str {
 
 priv fn render_body(body: wire.Body, mode: ViewMode) -> str {
     let .Some(text) = body.content else { return "[Body not recorded]" }
-    if mode == .Raw { return clip(text, PREVIEW_BYTES) }
     if body.encoding == "base64" {
         if text.len > 1_048_576 { return "[Encoded body exceeds the preview limit]" }
         let .Ok(bytes) = try std.enc.base64_decode_vec(text, .Standard) else { return "[Invalid Base64]" }
@@ -49,6 +48,19 @@ priv fn pretty(text: str) -> str {
     clip(text, PREVIEW_BYTES)
 }
 
+/// HTTP origin-form excludes userinfo, authority and URL fragments even on reveal.
+priv fn target(row: Row, reveal: bool) -> str {
+    if row.route.host != "" && (try std.url.parse_view(row.record.request.url)) is .Ok(url) {
+        let out = clip(url.path, PREVIEW_BYTES)
+        if reveal && url.query is .Some(query) && out.len < PREVIEW_BYTES {
+            out.push("?")
+            let _ = wire.append_bounded(mut out, query, PREVIEW_BYTES)
+        }
+        return move out
+    }
+    clip(row.route.path, PREVIEW_BYTES)
+}
+
 pub fn preview(row: Row, side: Side, mode: ViewMode, reveal: bool) -> str {
     if mode == .Pretty || mode == .Hex {
         if side == .Request { return render_body(row.record.request.body, mode) }
@@ -57,18 +69,27 @@ pub fn preview(row: Row, side: Side, mode: ViewMode, reveal: bool) -> str {
     let out = ""
     if side == .Request {
         let req = row.record.request
-        let url = if reveal { clip(req.url, PREVIEW_BYTES) } else { "${row.route.host}${row.route.path}" }
-        out.push("${req.method} $url ${req.protocol}\r\n")
-        out.push(wire.header_lines(req.headers, reveal))
+        let method = clip(req.method, PREVIEW_BYTES)
+        let path = target(row, reveal)
+        out.push("$method $path")
+        if req.protocol != "" { out.push(" ${clip(req.protocol, PREVIEW_BYTES)}") }
+        out.push("\r\n")
+        out.push(wire.header_lines(req.headers, reveal, PREVIEW_BYTES.saturating_sub(out.len)))
     } else {
         let res = row.record.response
-        out.push("${res.protocol} ${res.status} ${res.reason}\r\n")
-        out.push(wire.header_lines(res.headers, reveal))
-    }
-    if mode == .Raw {
+        if res.protocol != "" { out.push("${clip(res.protocol, PREVIEW_BYTES)} ") }
+        out.push("${res.status}")
+        if res.reason != "" { out.push(" ${clip(res.reason, PREVIEW_BYTES)}") }
         out.push("\r\n")
-        if side == .Request { out.push(render_body(row.record.request.body, mode)) }
-        else { out.push(render_body(row.record.response.body, mode)) }
+        out.push(wire.header_lines(res.headers, reveal, PREVIEW_BYTES.saturating_sub(out.len)))
+    }
+    if mode == .Raw && out.len <= PREVIEW_BYTES {
+        out.push("\r\n")
+        if side == .Request {
+            if row.record.request.body.content is .Some(text) { let _ = wire.append_bounded(mut out, text, PREVIEW_BYTES) }
+        } else if row.record.response.body.content is .Some(text) {
+            let _ = wire.append_bounded(mut out, text, PREVIEW_BYTES)
+        }
     }
     clip(out, PREVIEW_BYTES)
 }

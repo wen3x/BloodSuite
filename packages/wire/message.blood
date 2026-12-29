@@ -56,19 +56,32 @@ pub fn route(url: str) -> Route {
 }
 
 pub fn Header.sensitive(h: Header) -> bool {
+    if h.name.len > 256 { return true }
     let name = std.text.lower(h.name.trim())
     name == "authorization" || name == "proxy-authorization" || name == "cookie"
         || name == "set-cookie" || name == "x-api-key" || name == "api-key"
+        || ((name == "referer" || name == "location") && (h.value.contains("?") || h.value.contains("@")))
         || name.contains("token") || name.contains("secret")
 }
 
-pub fn header_lines(headers: [Header], reveal: bool) -> str {
+/// Stop on the first clipped field. The ellipsis is outside the payload budget.
+pub fn append_bounded(mut out: str, part: view str, limit: u64) -> bool {
+    let room = limit.saturating_sub(out.len)
+    if part.len <= room { out.push(part); return true }
+    let cut = std.text.floor_char_boundary(part, room)
+    out.push(part[..cut])
+    out.push("…")
+    false
+}
+
+pub fn header_lines(headers: [Header], reveal: bool, limit: u64) -> str {
     let text = ""
     for h in headers {
-        text.push(h.name)
-        text.push(": ")
-        if !reveal && h.sensitive() { text.push("[hidden]") } else { text.push(h.value) }
-        text.push("\r\n")
+        if !append_bounded(mut text, h.name, limit) || !append_bounded(mut text, ": ", limit) { break }
+        if !reveal && h.sensitive() {
+            if !append_bounded(mut text, "[hidden]", limit) { break }
+        } else if !append_bounded(mut text, h.value, limit) { break }
+        if !append_bounded(mut text, "\r\n", limit) { break }
     }
     move text
 }

@@ -47,3 +47,26 @@ test "formatting never changes the original body and clipping respects UTF-8" {
     assert preview(rows[0], .Response, .Raw, false).ends_with("{\"size\":12}")
     assert clip("a☕b", 2) == "a…"
 }
+
+test "raw request target preserves escapes and excludes userinfo and fragment" {
+    let item = example(200, 1.0)
+    item.request.protocol = "HTTP/1.1"
+    item.request.url = "https://someone:password@localhost:9443/a%2Fb?lang=fr#frag"
+    let rows = prepare([move item])
+    assert preview(rows[0], .Request, .Raw, false) == "GET /a%2Fb HTTP/1.1\r\n\r\n"
+    assert preview(rows[0], .Request, .Raw, true) == "GET /a%2Fb?lang=fr HTTP/1.1\r\n\r\n"
+    assert preview(rows[0], .Response, .Headers, false) == "200\r\n"
+    assert preview(rows[0], .Request, .Pretty, true) == "[Body not recorded]"
+}
+
+test "previewing a large header or body stops at the byte limit" {
+    let item = example(200, 1.0)
+    let huge = std.text.repeat("🍐", 10_000)
+    item.request.headers.push(wire.Header { name: "Name", value: huge.clone() })
+    item.response.body.content = .Some(move huge)
+    let rows = prepare([move item])
+    for side in [Side.Request, Side.Response] {
+        let text = preview(rows[0], side, .Raw, false)
+        assert text.ends_with("…") && text.len <= PREVIEW_BYTES + 3
+    }
+}
