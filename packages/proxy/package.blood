@@ -1,0 +1,8 @@
+Package {
+    name: "proxy"
+    caps: []
+    deps: [
+        Dep { name: "openapi", caps: [] }
+        Dep { name: "wire", caps: [] }
+    ]
+}

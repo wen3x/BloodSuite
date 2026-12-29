@@ -1,0 +1,55 @@
+namespace proxy
+
+priv fn example() -> openapi.Spec fails { openapi.Error } {
+    openapi.parse(r#"openapi: 3.1.0
+servers:
+  - url: https://unused.example.test
+paths:
+  /notes:
+    get: {}
+    post: {}
+    trace: {}
+  /notes/{id}:
+    get: {}
+    put: {}
+    delete: {}
+  /notes/recent:
+    get: {}
+  /another:
+    patch: {}
+"#)?
+}
+
+test "pin one numeric application port and one concrete API path across methods" {
+    let spec = example()?
+    let scope = Scope.for_operation(spec, 1, "/notes?ignored=true", "4242")?
+    assert scope.methods() == "GET · POST" && scope.path == "/notes"
+    let body = r#"{"title":"Кот"}"#
+    let req = scope.request("POST", "/notes?label=C%2B%2B", body)?
+    assert req.url == "http://127.0.0.1:4242/notes?label=C%2B%2B"
+    assert req.body.content == .Some(body.clone()) && req.headers.len() == 4 && req.headers[3].value == "18"
+    assert scope.request("GET", "/notes?lang=%D1%8F", "")?.headers.len() == 2
+    assert (try scope.check("GET", "/another", "")) is .Err(.Path)
+    assert (try scope.check("GET", "/notes", body)) is .Err(.UnexpectedBody)
+    assert (try scope.check("TRACE", "/notes", "")) is .Err(.Method)
+    assert (try scope.check("PATCH", "/notes", body)) is .Err(.Method)
+    assert (try scope.check("POST", "/notes", "invalid")) is .Err(.Json)
+    assert (try scope.check("POST", "/notes", std.text.repeat("X", MAX_BODY + 1))) is .Err(.Size)
+}
+
+test "reject destination changes, unfilled paths, invalid query encoding and sensitive query keys" {
+    let spec = example()?
+    for port in ["", "80", "1023", "01234", "65536", "1234/", "1:23", "host"] {
+        assert (try Scope.for_operation(spec, 0, "/notes", port)) is .Err(.Port)
+    }
+    for path in ["/notes/{id}", "/notes/..", "/notes/.", "/notes/%2E", "/notes//a", "/another", "/notes/recent"] {
+        assert (try Scope.for_operation(spec, 3, path, "5000")) is .Err(.Path)
+    }
+    let scope = Scope.for_operation(spec, 3, "/notes/42", "5000")?
+    assert scope.accepts("GET") && scope.accepts("PUT") && scope.accepts("DELETE")
+    for path in ["/notes/44", "//other.test", "https://example.test/notes/42", "/notes/42#text",
+        "/notes/42?x=raw space", "/notes/42?x=%0A", "/notes/42?x=%ZZ", "/notes/42?api_key=no",
+        "/notes/42?a=ok&access%5ftoken=no", "/notes/42?Cookie=x", "/notes/42?x=1\r\nX: value"] {
+        assert (try scope.check("GET", path, "")) is .Err(_)
+    }
+}

@@ -1,0 +1,147 @@
+/// Policy for a developer's local JSON endpoint. A session pins one exact path
+/// and one loopback port. Target URLs and client headers never select a host.
+namespace proxy
+
+pub const MAX_TARGET: u64 = 2048
+pub const MAX_BODY: u64 = 8192
+pub const MAX_RESPONSE: u64 = 65_536
+
+@derive(Copy, Eq, Show)
+pub enum Error { Port, Operation, Path, Method, Query, Size, Json, UnexpectedBody }
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Port => "Enter a local development port from 1024 to 65535."
+        .Operation => "Select an operation in an OpenAPI file first."
+        .Path => "Use the selected path with concrete, unreserved path segments."
+        .Method => "This method is outside the selected endpoint."
+        .Query => "Use a short, encoded query without credentials."
+        .Size => "The request body exceeds 8 KiB."
+        .Json => "Enter a UTF-8 JSON body up to 32 levels deep."
+        .UnexpectedBody => "Remove the request body for this method."
+    }
+}
+
+pub struct Scope {
+    port: u16
+    path: str
+    priv verbs: Vec<str>
+}
+
+priv fn number(value: str) -> u16 fails { Error } {
+    if value.len > 5 || value.len < 4 { fail .Port }
+    let raw = std.num.parse_u64(value) ?? 0u64
+    if raw < 1024 || raw > 65535 || "$raw" != value { fail .Port }
+    raw.to_u16()
+}
+
+priv fn safe_path(path: str) -> bool {
+    if !path.starts_with("/") || path.len > openapi.MAX_PATH || path.contains("//") { return false }
+    if path.contains("/../") || path.contains("/./") || path.ends_with("/..") || path.ends_with("/.") { return false }
+    let bytes: [u8] = path
+    for ch in bytes {
+        if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') { continue }
+        if ch != '-' && ch != '_' && ch != '.' && ch != '~' && ch != '/' { return false }
+    }
+    true
+}
+
+priv fn local_method(name: str) -> bool {
+    name == "GET" || name == "POST" || name == "PUT" || name == "PATCH" || name == "DELETE"
+}
+
+pub fn Scope.for_operation(spec: openapi.Spec, id: u64, target: str, port: str) -> Scope fails { Error } {
+    let upstream = number(port)?
+    if id >= spec.operations.len() { fail .Operation }
+    if !local_method(spec.operations[id].method) { fail .Method }
+    if target.len > MAX_TARGET { fail .Path }
+    let end = std.text.find(target, "?") ?? target.len
+    let path = target[..end].clone()
+    if !safe_path(path) || spec.find_operation(spec.operations[id].method, path) != .Some(id) { fail .Path }
+    let verbs: Vec<str> = []
+    for op in spec.operations {
+        if op.path == spec.operations[id].path && local_method(op.method) &&
+            spec.find_operation(op.method, path) is .Some(i) && spec.operations[i].path == op.path {
+            verbs.push(op.method.clone())
+        }
+    }
+    Scope { port: upstream, path: move path, verbs: move verbs }
+}
+
+pub fn Scope.methods(scope: Scope) -> str {
+    let text = ""
+    for name in scope.verbs {
+        if text != "" { text.push(" · ") }
+        text.push(name)
+    }
+    move text
+}
+
+pub fn Scope.accepts(scope: Scope, method: str) -> bool {
+    for name in scope.verbs { if name == method { return true } }
+    false
+}
+
+priv fn control(s: str) -> bool {
+    let bytes: [u8] = s
+    for ch in bytes { if ch < 32 || ch == 127 { return true } }
+    false
+}
+
+priv fn query_ok(query: str) -> bool {
+    let bytes: [u8] = query
+    for ch in bytes {
+        if ch <= 32 || ch >= 127 || ch == '#' || ch == 92 { return false }
+    }
+    let at = 0u64
+    let n = 0u64
+    while at < query.len {
+        let item: Option<std.url.Param> = try {
+            .Some(std.url.next_param(query, mut at)?)
+        } catch {
+            std.NotFound { .. } => .None
+            std.Malformed { .. } => return false
+        }
+        let .Some(p) = item else { break }
+        if n == 64 || p.key.len == 0 || p.key.len > 128 || control(p.key) || control(p.value) { return false }
+        let name = std.text.lower(p.key)
+        let h = wire.Header { name: name.clone(), value: "" }
+        if h.sensitive() || name.contains("password") || name == "key" || name == "api_key" ||
+            name == "apikey" || name == "session" || name == "sessionid" { return false }
+        n += 1
+    }
+    true
+}
+
+pub fn Scope.check(scope: Scope, method: str, target: str, body: str) fails { Error } {
+    if !scope.accepts(method) { fail .Method }
+    if target.len > MAX_TARGET || !safe_path(scope.path) { fail .Path }
+    let split = std.text.find(target, "?") ?? target.len
+    if target[..split] != scope.path { fail .Path }
+    if split < target.len && !query_ok(target[split + 1..]) { fail .Query }
+    if body.len > MAX_BODY { fail .Size }
+    if body.len == 0 { return }
+    if method == "GET" || method == "DELETE" { fail .UnexpectedBody }
+    if (try std.json.decode_value_bytes(body, 32)) is .Err(_) { fail .Json }
+}
+
+/// Build the outbound request from known application data. The local client
+/// adapter owns all transport framing and never sees the original headers.
+pub fn Scope.request(scope: Scope, method: str, target: str, body: str) -> wire.Request fails { Error } {
+    scope.check(method, target, body)?
+    let host = "127.0.0.1:${scope.port}"
+    let headers: Vec<wire.Header> = [
+        wire.Header { name: "Host", value: host.clone() }
+        wire.Header { name: "Accept", value: "application/json" }
+    ]
+    let content = wire.Body {}
+    if body != "" {
+        headers.push(wire.Header { name: "Content-Type", value: "application/json" })
+        headers.push(wire.Header { name: "Content-Length", value: "${body.len}" })
+        content = wire.Body { mime: "application/json", content: .Some(body.clone()) }
+    }
+    wire.Request {
+        method: method.clone(), url: "http://$host$target", protocol: "HTTP/1.1"
+        headers: move headers, body: move content
+    }
+}
