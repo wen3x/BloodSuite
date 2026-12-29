@@ -9,6 +9,9 @@ struct Archive {
     order: history.Order = history.Order {}
     selected: Option<u64> = .None
     first: u64 = 0
+    cursor: u64 = 0
+    follow: bool = true
+    wheel: f32 = 0.0
     reveal: bool = false
     request_mode: history.ViewMode = .Raw
     response_mode: history.ViewMode = .Pretty
@@ -22,7 +25,7 @@ fn Archive.from_log(move name: str, move records: Vec<wire.Exchange>) -> Archive
     move a
 }
 
-fn Archive.select(mut a: Archive, id: u64) {
+fn Archive.inspect(mut a: Archive, id: u64) {
     if id >= a.rows.len() { return }
     if a.selected != .Some(id) { a.reveal = false }
     a.selected = .Some(id)
@@ -33,6 +36,9 @@ fn Archive.select(mut a: Archive, id: u64) {
 fn Archive.refresh(mut a: Archive) {
     a.ids = history.select(a.rows, a.query, a.filter, a.order)
     a.first = 0
+    a.cursor = 0
+    a.follow = true
+    a.wheel = 0.0
     if a.ids.len() == 0 {
         a.selected = .None
         a.request_text = ""
@@ -40,23 +46,17 @@ fn Archive.refresh(mut a: Archive) {
         a.reveal = false
         return
     }
-    a.select(a.ids[0])
+    if a.selected is .Some(id) {
+        for pos in 0..a.ids.len() {
+            if a.ids[pos] == id { a.focus_row(pos); return }
+        }
+    }
+    a.focus_row(0)
 }
 
 fn Archive.sort(mut a: Archive, column: history.Column) {
     a.order = history.Order { column, descending: column == a.order.column && !a.order.descending }
     a.refresh()
-}
-
-fn Archive.page(mut a: Archive, size: u64, next: bool) {
-    if size == 0 { return }
-    if next {
-        if a.first + size >= a.ids.len() { return }
-        a.first += size
-    } else {
-        a.first = a.first.saturating_sub(size)
-    }
-    if a.first < a.ids.len() { a.select(a.ids[a.first]) }
 }
 
 fn Archive.mark(mut a: Archive) {
@@ -67,12 +67,12 @@ fn Archive.mark(mut a: Archive) {
 
 fn Archive.mode(mut a: Archive, side: history.Side, mode: history.ViewMode) {
     if side == .Request { a.request_mode = mode } else { a.response_mode = mode }
-    if a.selected is .Some(id) { a.select(id) }
+    if a.selected is .Some(id) { a.inspect(id) }
 }
 
 fn example_archive() -> Archive {
     let a = Archive.from_log("Example · Store API", example_log())
-    a.select(2)
+    a.focus_row(2)
     move a
 }
 

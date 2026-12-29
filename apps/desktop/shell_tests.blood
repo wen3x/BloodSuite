@@ -70,3 +70,32 @@ test "display settings ignore relative config roots and clamp narrow panes" {
     assert pane_width(820.0, 75) == 429.0
     assert pane_width(1207.0, 50) == 600.0
 }
+
+test "keyboard navigation moves through history, focuses the filter and changes tools" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed } {
+        let scene = ui.Scene.open<Msg>(512, 820.0, 560.0)
+        let shell = ui.Window.headless(.Dark)
+        let state = State { page: .History, archive: example_archive() }
+        let ctrl = ui.Mods { cmd: true }
+        let plain = ui.Mods {}
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+        scene.input_with(mut state, .Key { key: .PageDown, mods: plain }, draw,
+            |mut s, move msg, move cmds| { update(mut s, move msg, move cmds, 0) })
+        assert state.archive.selected == .Some(7) && state.archive.first == 5
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+        scene.input_with(mut state, .Key { key: .Char { ch: 109 }, mods: ctrl }, draw,
+            |mut s, move msg, move cmds| { update(mut s, move msg, move cmds, 0) })
+        assert state.archive.rows[7].marked
+        scene.input_with(mut state, .Key { key: .Char { ch: 102 }, mods: ctrl }, draw,
+            |mut s, move msg, move cmds| { update(mut s, move msg, move cmds, 0) })
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+        assert scene.focused() == ui.key("workspace").child("history").child("tools").child("query")
+        scene.input_with(mut state, .Key { key: .Escape, mods: plain }, draw,
+            |mut s, move msg, move cmds| { update(mut s, move msg, move cmds, 0) })
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+        assert scene.focused() == ui.Id.none()
+        scene.input_with(mut state, .Key { key: .Char { ch: 51 }, mods: ctrl }, draw,
+            |mut s, move msg, move cmds| { update(mut s, move msg, move cmds, 0) })
+        assert state.page == .Decoder
+    }
+}

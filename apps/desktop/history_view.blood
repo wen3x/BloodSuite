@@ -19,12 +19,14 @@ priv fn filter_button(mut v: ui.View<Msg>, p: Palette, active: history.Filter, i
 
 priv fn toolbar(a: Archive, mut v: ui.View<Msg>, p: Palette) {
     v.row("tools", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
-        field(mut v, "query", "Filter method, host, path, status or note", a.query, p, |move text| { Msg.Query(move text) })
+        field(mut v, "query", "Filter history   Ctrl F", a.query, p, |move text| { Msg.Query(move text) })
+        v.on_key(.Enter, ui.Mods {}, .LeaveField)
         filter_button(mut v, p, a.filter, .All, "All")
         filter_button(mut v, p, a.filter, .Success, "2xx")
         filter_button(mut v, p, a.filter, .Redirect, "3xx")
         filter_button(mut v, p, a.filter, .ClientError, "4xx")
         filter_button(mut v, p, a.filter, .ServerError, "5xx")
+        filter_button(mut v, p, a.filter, .Failed, "Failed")
         filter_button(mut v, p, a.filter, .Marked, "Marked")
         button(mut v, "open", "Open HAR", p, .Normal, .Go(.Open))
     }
@@ -56,7 +58,8 @@ priv fn cell(mut v: ui.View<Msg>, key: str, value: str, width: ui.Sizing, ink: u
     v.text_box(key, value, width, .Hug, v.style(type_style(ink, 12.5, ui.FACE_MONO)))
 }
 
-priv fn table_row(mut v: ui.View<Msg>, p: Palette, a: Archive, id: u64) {
+priv fn table_row(mut v: ui.View<Msg>, p: Palette, a: Archive, pos: u64) {
+    let id = a.ids[pos]
     let row = a.rows[id]
     let code = row.record.response.status
     let method = row.record.request.method
@@ -76,7 +79,7 @@ priv fn table_row(mut v: ui.View<Msg>, p: Palette, a: Archive, id: u64) {
         cell(mut v, "status", if code == 0 { "—" } else { "$code" }, .Fixed(75.0), status_color(code, p))
         cell(mut v, "time", if time < 0.0 { "—" } else { "$time ms" }, .Fixed(94.0), p.dim)
     }
-    v.on_click(.Select(id))
+    v.on_click(.Select(pos))
 }
 
 priv fn mode_button(mut v: ui.View<Msg>, p: Palette, side: history.Side, active: history.ViewMode, mode: history.ViewMode, name: str) {
@@ -127,27 +130,42 @@ fn history_view(s: State, mut v: ui.View<Msg>, p: Palette) {
     }
     let height = v.height()
     let width = v.width()
-    let size = if height < 630.0 { 5u64 } else if height < 735.0 { 7u64 } else if height < 880.0 { 10u64 } else { 14u64 }
+    let size = rows_visible(height)
+    history_keys(mut v, size)
     let total = a.ids.len()
-    let end = if a.first + size < total { a.first + size } else { total }
+    let first = a.start(size)
+    let end = if first + size < total { first + size } else { total }
     v.col("history", ui.Box { h: .Fill }) { mut v =>
         toolbar(a, mut v, p)
         rule(mut v, "topRule", p)
         table_head(mut v, p, a.order)
         rule(mut v, "headRule", p)
-        for i in a.first..end { table_row(mut v, p, a, a.ids[i]) }
-        if total == 0 {
-            label(mut v, "empty", "No matching requests", p.dim, 14.0, ui.FACE_REGULAR)
+        v.col("rows", ui.Box {}) { mut v =>
+            for pos in first..end { table_row(mut v, p, a, pos) }
+            if total == 0 {
+                v.row("empty", ui.Box { pad: ui.Insets.all(20.0) }) { mut v =>
+                    label(mut v, "empty", "No matching requests", p.dim, 14.0, ui.FACE_REGULAR)
+                }
+            }
+        }
+        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+            if ev.kind is .Wheel { dy, precise, .. } && dy != 0.0 {
+                .Send(.Wheel { size, delta: dy, precise })
+            } else { .Pass }
         }
         rule(mut v, "tableRule", p)
         v.row("pager", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(14.0, 6.0) }) { mut v =>
-            let from = if total > 0 { a.first + 1 } else { 0u64 }
+            let from = if total > 0 { first + 1 } else { 0u64 }
             label(mut v, "count", "$from–$end of $total", p.dim, 12.0, ui.FACE_MONO)
-            if a.first > 0 { button(mut v, "prev", "Previous", p, .Muted, .PageBy { size, next: false }) }
-            if end < total { button(mut v, "next", "Next", p, .Muted, .PageBy { size, next: true }) }
+            if first > 0 { button(mut v, "prev", "Prev", p, .Muted, .Travel { size, direction: .PageUp }) }
+            if end < total { button(mut v, "next", "Next", p, .Muted, .Travel { size, direction: .PageDown }) }
             if a.selected is .Some(id) {
+                if a.cursor < first || a.cursor >= end {
+                    button(mut v, "locate", "#${id + 1}", p, .Active, .Select(a.cursor))
+                }
                 button(mut v, "mark", if a.rows[id].marked { "Unmark" } else { "Mark" }, p, .Normal, .Mark)
                 field(mut v, "note", "Add a note", a.rows[id].note, p, |move text| { Msg.Note(move text) })
+                v.on_key(.Enter, ui.Mods {}, .LeaveField)
                 button(mut v, "reveal", if a.reveal { "Mask fields" } else { "Reveal fields" }, p, if a.reveal { .Active } else { .Muted }, .Reveal)
             } else { v.space() }
             button(mut v, "clear", "Close log", p, .Muted, .Clear)

@@ -12,7 +12,7 @@ A native Linux workspace for inspecting HTTP exchanges and debugging your own ap
 
 After building, run `build/bloodsuite --demo` for a synthetic Store API session or `build/bloodsuite path/to/archive.har` to open a local HAR 1.2 log. Use **Ctrl+O** to browse folders or enter a path, **Ctrl+K** for commands, **Ctrl+,** for settings and **Ctrl+Q** to quit.
 
-Filter and sort the history, mark a record or add a temporary note, then switch between raw, formatted, headers and hexadecimal previews. The decoder handles UTF-8 text with Base64, hexadecimal or percent encoding. Sessions and notes are in memory. Opening another file replaces the current log.
+Filter and sort the history, mark a record or add a temporary note, then switch between raw, formatted, headers and hexadecimal previews. Use **Ctrl+F** to filter, **Esc** to leave the field and **Ctrl+M** to toggle a mark. Arrow keys, Home, End and Page Up/Down navigate the filtered list. Scroll without changing the selection and click its number to return. **Ctrl+1**, **Ctrl+2** and **Ctrl+3** open Home, History and Decoder. The decoder handles UTF-8 text with Base64, hexadecimal or percent encoding. Sessions and notes are in memory. Opening another file replaces the current log.
 
 Drag the divider between Request and Response to adjust the inspector. Theme and divider changes persist in `$XDG_CONFIG_HOME/bloodsuite/preferences.db` or `~/.config/bloodsuite/preferences.db`. The app creates this database only after you change a preference.
 

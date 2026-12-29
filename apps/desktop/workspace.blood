@@ -8,6 +8,9 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let p = palette(s.light)
     // Linux maps the physical Ctrl key to the toolkit primary modifier.
     let ctrl = ui.Mods { cmd: true }
+    v.key(.Char { ch: 49 }, ctrl, .Go(.Home))
+    v.key(.Char { ch: 50 }, ctrl, .Go(.History))
+    v.key(.Char { ch: 51 }, ctrl, .Go(.Decoder))
     v.key(.Char { ch: 107 }, ctrl, .Go(.Commands))
     v.key(.Char { ch: 111 }, ctrl, .Go(.Open))
     v.key(.Char { ch: 44 }, ctrl, .Go(.Settings))
@@ -97,8 +100,8 @@ priv fn landing(s: State, mut v: ui.View<Msg>, p: Palette) {
                 } else {
                     v.col("actions", ui.Box {}) { mut v =>
                         command(mut v, p, "Open HAR file", "Ctrl O", .Go(.Open))
-                        command(mut v, p, "View HTTP history", "", .Go(.History))
-                        command(mut v, p, "Open decoder", "", .Go(.Decoder))
+                        command(mut v, p, "View HTTP history", "Ctrl 2", .Go(.History))
+                        command(mut v, p, "Open decoder", "Ctrl 3", .Go(.Decoder))
                         command(mut v, p, "Change appearance", "", .Theme)
                         command(mut v, p, "Toggle fullscreen", "F11", .Fullscreen)
                         command(mut v, p, "Quit BloodSuite", "Ctrl Q", .Close)

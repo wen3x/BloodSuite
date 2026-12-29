@@ -5,12 +5,12 @@ test "switching selection resets header reveal, clearing a filter clears stale p
     assert a.selected == .Some(2)
     assert a.response_text.contains("Orbit")
     a.reveal = true
-    a.select(3)
+    a.focus_row(3)
     assert !a.reveal && a.response_text.contains("not found")
     a.query = "unknown"
     a.refresh()
     assert a.selected is .None && a.request_text == "" && a.response_text == ""
-    a.page(10, true)
+    a.travel(10, .PageDown)
     assert a.first == 0
 }
 
@@ -18,8 +18,10 @@ test "selection uses original ids across sorting, pagination and mark changes" {
     let a = example_archive()
     a.mark()
     a.sort(.Duration)
+    assert a.selected == .Some(2) && a.ids[a.cursor] == 2
+    a.travel(5, .First)
     assert a.selected == .Some(6)
-    a.page(5, true)
+    a.travel(5, .PageDown)
     assert a.first == 5 && a.selected == .Some(a.ids[5])
     a.filter = .Marked
     a.refresh()
@@ -36,4 +38,58 @@ test "opens only bounded HAR files and reports bad input without exposing file c
         assert load_archive("test.har") is .Err(message) && !message.contains("private-data")
         assert load_archive("missing.har") is .Err(_)
     }
+}
+
+test "navigation clamps at boundaries, survives resize and follows filtered order" {
+    let a = example_archive()
+    a.travel(10, .Last)
+    assert a.cursor == 9 && a.start(10) == 0 && a.start(5) == 5
+    a.travel(5, .Down)
+    assert a.cursor == 9
+    a.travel(5, .PageUp)
+    assert a.first == 0 && a.cursor == 4 && a.selected == .Some(4)
+    a.travel(5, .Up)
+    assert a.selected == .Some(3)
+    a.filter = .ClientError
+    a.refresh()
+    assert a.selected == .Some(3) && a.ids.len() == 2
+    a.travel(5, .Down)
+    assert a.selected == .Some(7)
+    a.travel(5, .First)
+    a.travel(5, .Up)
+    assert a.cursor == 0 && a.selected == .Some(3)
+}
+
+test "mouse wheel preserves selection until click or keyboard travel" {
+    let a = example_archive()
+    a.scroll_rows(5, 12.0, true)
+    assert a.start(5) == 0
+    a.scroll_rows(5, 18.0, true)
+    assert a.start(5) == 1
+    a.scroll_rows(5, 1.0, false)
+    a.scroll_rows(5, 1.0, false)
+    assert a.start(5) == 5 && a.selected == .Some(2)
+    a.focus_row(7)
+    assert a.selected == .Some(7) && a.start(5) == 5
+    a.scroll_rows(5, -1.0, false)
+    assert a.start(5) == 2
+    a.travel(5, .Down)
+    assert a.selected == .Some(8) && a.start(5) == 4
+    a.scroll_rows(5, -1.0, false)
+    a.query = "cart"
+    a.refresh()
+    assert a.start(5) == 0 && a.selected == .Some(8) && a.follow
+}
+
+test "pager uses the scrolled viewport when selection is out of sight" {
+    let a = example_archive()
+    a.travel(3, .Last)
+    a.scroll_rows(3, -300.0, true)
+    assert a.start(3) == 0 && a.cursor == 9
+    a.travel(3, .PageDown)
+    assert a.start(3) == 3 && a.cursor == 3
+    a.travel(3, .First)
+    a.scroll_rows(3, 300.0, true)
+    a.travel(3, .PageUp)
+    assert a.start(3) == 4 && a.cursor == 4
 }

@@ -1,0 +1,86 @@
+/// The selection tracks an original row. The cursor and viewport use positions
+/// in the filtered sequence. Only the visible slice is declared to Blood UI.
+namespace desktop
+
+@derive(Copy, Eq)
+enum Travel { Up, Down, First, Last, PageUp, PageDown }
+
+fn rows_visible(height: f32) -> u64 {
+    if height < 630.0 { 5 } else if height < 735.0 { 7 } else if height < 880.0 { 10 }
+    else { std.f32.clamp(std.f32.floor((height - 460.0) / 29.0), 14.0, 60.0).to_u64() }
+}
+
+fn Archive.start(a: Archive, size: u64) -> u64 {
+    if size == 0 || a.ids.len() <= size { return 0 }
+    let last = a.ids.len() - size
+    let first = if a.first > last { last } else { a.first }
+    if !a.follow { return first }
+    if a.cursor < first { return a.cursor }
+    if a.cursor >= first + size { return a.cursor + 1 - size }
+    first
+}
+
+fn Archive.focus_row(mut a: Archive, pos: u64) {
+    if pos >= a.ids.len() { return }
+    a.cursor = pos
+    a.follow = true
+    a.inspect(a.ids[pos])
+}
+
+fn Archive.travel(mut a: Archive, size: u64, direction: Travel) {
+    if size == 0 || a.ids.len() == 0 { return }
+    let last = a.ids.len() - 1
+    let first = a.start(size)
+    let paging = direction == .PageUp || direction == .PageDown
+    let visible = a.cursor >= first && a.cursor - first < size
+    let at = if paging && !visible { first } else { a.cursor }
+    let pos = match direction {
+        .First => 0u64
+        .Last => last
+        .Up => at.saturating_sub(1)
+        .Down => at + 1
+        .PageUp => at.saturating_sub(size)
+        .PageDown => at.saturating_add(size)
+    }
+    a.first = match direction {
+        .PageUp => first.saturating_sub(size)
+        .PageDown => first.saturating_add(size)
+        _ => first
+    }
+    a.focus_row(if pos > last { last } else { pos })
+    a.first = a.start(size)
+    a.wheel = 0.0
+}
+
+fn Archive.scroll_rows(mut a: Archive, size: u64, delta: f32, precise: bool) {
+    if a.ids.len() <= size || size == 0 || !std.f32.is_finite(delta) || delta == 0.0 { return }
+    let points = if precise { delta } else if delta < 0.0 { -87.0 } else { 87.0 }
+    if (points < 0.0 && a.wheel > 0.0) || (points > 0.0 && a.wheel < 0.0) { a.wheel = 0.0 }
+    a.wheel = std.f32.clamp(a.wheel + points, -2900.0, 2900.0)
+    let steps = std.f32.floor(std.f32.abs(a.wheel) / 29.0).to_u64()
+    if steps == 0 { return }
+    let prev = a.start(size)
+    if a.wheel < 0.0 {
+        a.first = prev.saturating_sub(steps)
+        a.wheel += steps.to_f32() * 29.0
+    } else {
+        a.first = prev + steps
+        a.wheel -= steps.to_f32() * 29.0
+    }
+    a.follow = false
+    a.first = a.start(size)
+}
+
+fn history_keys(mut v: ui.View<Msg>, size: u64) {
+    let plain = ui.Mods {}
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Char { ch: 102 }, ctrl, .Find)
+    v.key(.Char { ch: 109 }, ctrl, .Mark)
+    v.key(.Escape, plain, .LeaveField)
+    v.key(.Up, plain, .Travel { size, direction: .Up })
+    v.key(.Down, plain, .Travel { size, direction: .Down })
+    v.key(.Home, plain, .Travel { size, direction: .First })
+    v.key(.End, plain, .Travel { size, direction: .Last })
+    v.key(.PageUp, plain, .Travel { size, direction: .PageUp })
+    v.key(.PageDown, plain, .Travel { size, direction: .PageDown })
+}

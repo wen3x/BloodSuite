@@ -24,7 +24,10 @@ enum Msg {
     Filter(history.Filter)
     Select(u64)
     Sort(history.Column)
-    PageBy { size: u64, next: bool }
+    Find
+    LeaveField
+    Travel { size: u64, direction: Travel }
+    Wheel { size: u64, delta: f32, precise: bool }
     Mode { side: history.Side, mode: history.ViewMode }
     Reveal
     Mark
@@ -148,13 +151,16 @@ fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui
         .Open => s.accept_path()
         .Query(text) => { s.archive.query = move text; s.archive.refresh() }
         .Filter(filter) => { s.archive.filter = filter; s.archive.refresh() }
-        .Select(id) => s.archive.select(id)
+        .Select(pos) => s.archive.focus_row(pos)
         .Sort(column) => s.archive.sort(column)
-        .PageBy { size, next } => s.archive.page(size, next)
+        .Find => cmds.focus(ui.key("workspace").child("history").child("tools").child("query"))
+        .LeaveField => cmds.focus(ui.Id.none())
+        .Travel { size, direction } => s.archive.travel(size, direction)
+        .Wheel { size, delta, precise } => s.archive.scroll_rows(size, delta, precise)
         .Mode { side, mode } => s.archive.mode(side, mode)
         .Reveal => {
             s.archive.reveal = !s.archive.reveal
-            if s.archive.selected is .Some(id) { s.archive.select(id) }
+            if s.archive.selected is .Some(id) { s.archive.inspect(id) }
         }
         .Mark => s.archive.mark()
         .Note(text) => {
