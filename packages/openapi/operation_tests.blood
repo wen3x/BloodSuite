@@ -1,0 +1,138 @@
+namespace openapi
+
+test "address uses operation overrides, percent encodes values and leaves credentials out" {
+    let spec = parse(r##"openapi: 3.1.0
+paths:
+  /notes/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+      - {in: query, name: q, example: initial}
+      - {in: query, name: token, example: hidden}
+      - {in: header, name: Authorization, example: hidden}
+    get:
+      parameters:
+        - {in: query, name: q, example: 'A & Б'}
+        - {in: query, name: revision, required: true, schema: {type: integer}}
+        - {in: query, name: skip, schema: {type: number}}
+        - {in: query, name: group, schema: {type: string, default: open}}
+components:
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      example: 'home/notes?'
+"##)?
+    let view = spec.describe(0)?
+    assert view.method == "GET" && view.parameters.len() == 6
+    assert view.target == "/notes/home%2Fnotes%3F?q=A%20%26%20%D0%91&revision=1&group=open"
+    assert view.replies.len() == 0 && !view.required
+    assert (try spec.describe(9)) is .Err(.NoOperations)
+}
+
+test "prefer JSON and the first success, preserve explicit examples and error variants" {
+    let spec = parse(r##"openapi: 3.1.0
+paths:
+  /notes:
+    post:
+      requestBody:
+        $ref: "#/components/requestBodies/New"
+      responses:
+        '400':
+          description: Bad
+          content:
+            application/problem+json:
+              example: {title: Invalid}
+        '201':
+          $ref: '#/components/responses/Saved'
+        '2XX': {description: OK}
+        default:
+          description: Fallback
+          content:
+            text/plain:
+              example: 'Try again.'
+        x-note: external
+components:
+  requestBodies:
+    New:
+      required: true
+      content:
+        text/plain: {example: text}
+        application/json:
+          examples:
+            skip: {externalValue: 'https://unused.example.test/'}
+            first: {$ref: '#/components/examples/Hello'}
+          schema: {type: object}
+  examples:
+    Hello:
+      value: {title: Hello}
+  responses:
+    Saved:
+      description: Created
+      content:
+        application/json:
+          schema:
+            properties:
+              number: {type: integer}
+"##)?
+    let view = spec.describe(0)?
+    assert view.body.json() && view.body.origin == .Example && view.required
+    assert view.body.text == r#"{"title":"Hello"}"#
+    assert view.preferred_reply == 1 && view.replies.len() == 4
+    assert view.replies[0].body.text == r#"{"title":"Invalid"}"#
+    assert view.replies[1].description == "Created" && view.replies[1].body.origin == .Schema
+    assert view.replies[1].body.text == r#"{"number":1}"#
+    assert view.replies[2].status == "2XX" && view.replies[2].body.origin == .Missing
+    assert view.replies[3].status == "default" && view.replies[3].body.text == "Try again."
+}
+
+test "a broken request definition does not hide another operation" {
+    let spec = parse(r#"openapi: 3.0.3
+paths:
+  /item/{id}:
+    get:
+      responses:
+        204: {description: 'No content'}
+    put:
+      requestBody: {$ref: 'file:///other'}
+"#)?
+    let view = spec.describe(0)?
+    assert view.target == "/item/{id}" && view.replies[0].status == "204"
+    assert (try spec.describe(1)) is .Err(.ExternalReference)
+}
+
+test "limit aggregate examples, number of reply variants and expanded targets" {
+    let input = "openapi: 3.1.0\npaths:\n  /notes:\n    get:\n      responses:\n"
+    for idx in 0..MAX_REPLIES + 1 {
+        input.push("        '${idx+200}': {description: OK}\n")
+    }
+    let spec = parse(input)?
+    assert (try spec.describe(0)) is .Err(.Limit)
+    let nested = "openapi: 3.1.0\npaths:\n  /{a}/{a}/{a}:\n    put:\n      parameters:\n        - {name: a, in: path, example: '${std.text.repeat("?", 1024)}'}"
+    let many = parse(nested)?
+    assert (try many.describe(0)) is .Err(.Limit)
+}
+
+test "combined reply budget also covers repeated local examples" {
+    let source = "openapi: 3.1.0\nvariant:\n  content:\n    text/plain: {example: '${std.text.repeat("A", MAX_EXAMPLE)}'}\npaths:\n  /notes:\n    get:\n      responses:\n"
+    for idx in 0..17 { source.push("        '${200+idx}': {$$ref: '#/variant'}\n") }
+    let spec = parse(source)?
+    assert (try spec.describe(0)) is .Err(.Limit)
+}
+
+test "JSON Pointer can traverse sequence items using canonical indices" {
+    let spec = parse(r##"openapi: 3.1.0
+paths:
+  /notes:
+    get:
+      responses:
+        '200': {$ref: "#/items/0"}
+    post:
+      responses:
+        '200': {$ref: "#/items/00"}
+items:
+  - {description: Found}
+"##)?
+    assert spec.describe(0)?.replies[0].description == "Found"
+    assert (try spec.describe(1)) is .Err(.Unresolved)
+}

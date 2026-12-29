@@ -27,7 +27,13 @@ fn pointer(doc: yaml.Doc, root: yaml.NodeId, ref: str) -> yaml.NodeId fails { Er
         let end = std.text.find_from(decoded, "/", i) ?? decoded.len
         let key = pointer_key(decoded[i..end].clone())?
         let .Some(base) = doc.resolve(current) else { fail .ReferenceLoop }
-        let .Some(found) = doc.get(base, key) else { fail .Unresolved }
+        let next = if doc.kind(base) == .Seq {
+            let index: Option<u64> = try std.num.parse_u64(key)
+            let .Some(n) = index else { fail .Unresolved }
+            if "$n" != key { fail .Unresolved }
+            doc.at(base, n)
+        } else { doc.get(base, key) }
+        let .Some(found) = next else { fail .Unresolved }
         current = found
         if end == decoded.len { return current }
         i = end + 1

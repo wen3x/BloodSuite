@@ -1,0 +1,227 @@
+/// Resolve only the operation the user is inspecting. Broken references in
+/// another operation do not prevent an otherwise usable document from opening.
+namespace openapi
+
+pub const MAX_TARGET: u64 = 8192
+pub const MAX_REPLIES: u64 = 32
+pub const MAX_PARAMETERS: u64 = 128
+
+pub struct Parameter {
+    path: bool
+    name: str
+    required: bool
+    value: str
+    priv schema: Option<yaml.NodeId>
+}
+
+pub struct Reply {
+    status: str
+    description: str
+    body: Payload
+}
+
+pub struct Blueprint {
+    method: str
+    target: str
+    parameters: Vec<Parameter>
+    required: bool
+    body: Payload
+    replies: Vec<Reply>
+    preferred_reply: u64
+}
+
+priv fn named_example(doc: yaml.Doc, root: yaml.NodeId, id: yaml.NodeId) -> Option<yaml.NodeId> fails { Error } {
+    if doc.get(id, "example") is .Some(e) { return .Some(e) }
+    if doc.get(id, "examples") is .Some(list) && doc.kind(list) == .Map {
+        if doc.pair_count(list) > 256 { fail .Limit }
+        for (_, child) in pairs(doc, list) {
+            let item = deref(doc, root, child)?
+            // externalValue, like servers, is never opened.
+            if doc.get(item, "value") is .Some(e) { return .Some(e) }
+        }
+    }
+    .None
+}
+
+priv fn materialize(doc: yaml.Doc, root: yaml.NodeId, id: yaml.NodeId, input: bool) -> Payload fails { Error } {
+    let .Some(content) = doc.get(id, "content") else { return Payload {} }
+    if doc.pair_count(content) > 64 { fail .Limit }
+    let payload = Payload {}
+    let selected: Option<yaml.NodeId> = .None
+    let best = 0u64
+    for (name, medium) in pairs(doc, content) {
+        if doc.as_bytes(name).len > 256 { fail .Limit }
+        let .Some(mime) = doc.as_str(name) else { continue }
+        if mime == "" || mime.contains("\n") || mime.contains("\r") { fail .Unsupported }
+        let candidate = Payload { mime: move mime }
+        let rank = if std.text.lower(candidate.mime) == "application/json" { 4u64 }
+            else if candidate.json() { 3u64 }
+            else if std.text.lower(candidate.mime).starts_with("text/") { 2u64 }
+            else { 1u64 }
+        if rank > best {
+            payload = move candidate
+            selected = doc.resolve(medium)
+            best = rank
+        }
+    }
+    let .Some(medium) = selected else { return move payload }
+    payload.schema = doc.get(medium, "schema")
+    if named_example(doc, root, medium)? is .Some(example) {
+        if payload.json() {
+            payload.text = literal_json(doc, example)?
+        } else {
+            if doc.as_bytes(example).len > MAX_EXAMPLE { fail .Limit }
+            let .Some(text) = doc.as_str(example) else { return move payload }
+            payload.text = move text
+        }
+        payload.origin = .Example
+    } else if payload.schema is .Some(schema) && payload.json() {
+        let resolved = deref(doc, root, schema)?
+        payload.text = generated(doc, root, resolved, input)?
+        payload.origin = if doc.get(resolved, "example") is .Some(_) || doc.get(resolved, "examples") is .Some(_) {
+            .Example
+        } else { .Schema }
+    }
+    move payload
+}
+
+priv fn sensitive(name: str) -> bool {
+    let key = std.text.lower(name)
+    key == "key" || key == "authorization" || key.contains("password") || key.contains("token") ||
+        key.contains("secret") || key.contains("api-key") || key.contains("apikey") || key.contains("api_key")
+}
+
+priv fn param_value(doc: yaml.Doc, root: yaml.NodeId, id: yaml.NodeId, schema: Option<yaml.NodeId>,
+    required: bool) -> str fails { Error } {
+    let example = named_example(doc, root, id)?
+    let resolved: Option<yaml.NodeId> = .None
+    if schema is .Some(source) {
+        let node = deref(doc, root, source)?
+        if text_at(doc, node, "format", 48) == "password" { return "" }
+        resolved = .Some(node)
+        if example is .None { example = preferred(doc, node) }
+    }
+    if example is .Some(e) {
+        if doc.as_bytes(e).len > 1024 { fail .Limit }
+        if doc.as_str(e) is .Some(value) { return move value }
+    }
+    if !required { return "" }
+    if resolved is .Some(node) {
+        let kind = schema_type(doc, node)
+        if kind == "array" || kind == "object" { return "" }
+        let raw = generated(doc, root, node, true)?
+        if raw.len > 1024 { fail .Limit }
+        if raw != "null" { return std.json.Cursor.new(raw).as_str() ?? raw.clone() }
+    }
+    "example"
+}
+
+priv fn collect_parameters(doc: yaml.Doc, root: yaml.NodeId, owner: yaml.NodeId, mut params: Vec<Parameter>)
+    fails { Error } {
+    let .Some(seq) = doc.get(owner, "parameters") else { return }
+    if doc.kind(seq) != .Seq { fail .Unsupported }
+    if doc.child_count(seq) > MAX_PARAMETERS { fail .Limit }
+    let cursor = doc.first_child(seq)
+    while cursor is .Some(source) {
+        cursor = doc.next_child(seq, source)
+        let id = deref(doc, root, source)?
+        let location = text_at(doc, id, "in", 24)
+        if location != "path" && location != "query" { continue }
+        let path = location == "path"
+        let name = text_at(doc, id, "name", 256)
+        if name == "" || name.len > 256 { fail .Unsupported }
+        let required = path || flag(doc, id, "required")
+        let schema = doc.get(id, "schema")
+        let value = if sensitive(name) { "" } else { param_value(doc, root, id, schema, required)? }
+        let slot = params.len()
+        for i in 0..params.len() {
+            if params[i].path == path && params[i].name == name { slot = i; break }
+        }
+        let p = Parameter { path, name: move name, required, value: move value, schema }
+        if slot < params.len() {
+            if (try params.set(slot, move p)) is .Err(_) { fail .Limit }
+        } else {
+            if params.len() >= MAX_PARAMETERS { fail .Limit }
+            params.push(move p)
+        }
+    }
+}
+
+priv fn target(path: str, params: Vec<Parameter>) -> str fails { Error } {
+    let out = ""
+    let pos = 0u64
+    while (try std.text.find_from(path, "{", pos)) is .Ok(begin) {
+        let .Ok(end) = try std.text.find_from(path, "}", begin + 1) else { fail .InvalidPath }
+        let name = path[begin + 1..end]
+        if name.len == 0 { fail .InvalidPath }
+        out.push(path[pos..begin])
+        for p in params {
+            if p.path && p.name == name && p.value != "" {
+                std.url.encode_component(mut out, p.value)
+                break
+            }
+        } else { out.push(path[begin..end + 1]) }
+        if out.len > MAX_TARGET { fail .Limit }
+        pos = end + 1
+    }
+    out.push(path[pos..])
+    let first = true
+    for p in params {
+        if p.path || p.value == "" { continue }
+        out.push(if first { "?" } else { "&" })
+        first = false
+        std.url.encode_component(mut out, p.name)
+        out.push("=")
+        std.url.encode_component(mut out, p.value)
+        if out.len > MAX_TARGET { fail .Limit }
+    }
+    if out.len > MAX_TARGET { fail .Limit }
+    move out
+}
+
+priv fn status_key(key: str) -> bool {
+    if key == "default" { return true }
+    let bytes: [u8] = key
+    if bytes.len != 3 || bytes[0] < '1' || bytes[0] > '5' { return false }
+    key.ends_with("XX") || (bytes[1] >= '0' && bytes[1] <= '9' && bytes[2] >= '0' && bytes[2] <= '9')
+}
+
+pub fn Spec.describe(s: Spec, index: u64) -> Blueprint fails { Error } {
+    if index >= s.operations.len() { fail .NoOperations }
+    let id = s.operations[index].definition
+    let params: Vec<Parameter> = []
+    collect_parameters(s.doc, s.root, s.operations[index].path_item, mut params)?
+    collect_parameters(s.doc, s.root, id, mut params)?
+    let route = target(s.operations[index].path, params)?
+    let required = false
+    let request = Payload {}
+    if s.doc.get(id, "requestBody") is .Some(raw) {
+        let source = deref(s.doc, s.root, raw)?
+        required = flag(s.doc, source, "required")
+        request = materialize(s.doc, s.root, source, true)?
+    }
+    let replies: Vec<Reply> = []
+    let preferred_reply = 0u64
+    let size = request.text.len
+    if s.doc.get(id, "responses") is .Some(responses) {
+        if s.doc.pair_count(responses) > 128 { fail .Limit }
+        for (k, v) in pairs(s.doc, responses) {
+            let .Some(status) = s.doc.as_str(k) else { continue }
+            if !status_key(status) { continue }
+            if replies.len() == MAX_REPLIES { fail .Limit }
+            let reply = deref(s.doc, s.root, v)?
+            let description = text_at(s.doc, reply, "description", 512)
+            let body = materialize(s.doc, s.root, reply, false)?
+            size += body.text.len
+            if size > 1_048_576 { fail .Limit }
+            if status.starts_with("2") && replies.len() != 0 && !replies[preferred_reply].status.starts_with("2") {
+                preferred_reply = replies.len()
+            }
+            replies.push(Reply { status: move status, description: move description, body: move body })
+        }
+    }
+    Blueprint {
+        method: s.operations[index].method.clone(), target: move route, parameters: move params
+        required, body: move request, replies: move replies, preferred_reply
+    }
+}
