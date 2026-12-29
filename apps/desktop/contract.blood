@@ -1,0 +1,19 @@
+/// The file path and examples stay in the local session. Diagnostics for
+/// headless users contain counts or positions only.
+namespace desktop
+
+fn api_path(path: str) -> bool {
+    let name = std.text.lower(path)
+    name.ends_with(".yaml") || name.ends_with(".yml") || name.ends_with(".json")
+}
+
+fn load_spec(path: str) -> Result<openapi.Spec, str> needs { std.sys.Fs } {
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded(path, openapi.MAX_DOCUMENT) else {
+        return .Err("Choose a readable OpenAPI file up to 8 MiB.")
+    }
+    let parsed = try openapi.parse(data.view_of())
+    match move parsed {
+        .Ok(spec) => .Ok(move spec)
+        .Err(reason) => .Err(reason.message())
+    }
+}

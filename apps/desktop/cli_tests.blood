@@ -9,3 +9,13 @@ test "headless archive check returns counts and timings without path or request 
         assert check_har("unavailable.har", "private") is .Err(reason) && !reason.contains("unavailable")
     }
 }
+
+test "API check reports operation counts without disclosing paths or example values" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.write_text("notes.YAML", "openapi: 3.1.0\npaths: { /private: { get: {}, put: {} } }")?
+        let .Ok(summary) = check_api("notes.YAML", "PUT") else { assert false; return }
+        assert summary == "{\"operations\":2,\"matches\":1,\"load_us\":0,\"filter_us\":0}\n"
+        assert api_path("notes.YAML") && api_path("api.json") && api_path("api.yml") && !api_path("one.har")
+        assert check_api("private.json", "") is .Err(reason) && !reason.contains("private")
+    }
+}

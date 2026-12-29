@@ -20,6 +20,22 @@ fn check_har(path: str, query: str) -> Result<str, str> needs { std.sys.Fs, std.
     }
 }
 
+fn check_api(path: str, query: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    let spec = load_spec(path)
+    match move spec {
+        .Err(reason) => .Err(move reason)
+        .Ok(s) => {
+            let loaded = std.sys.Clock.now()
+            let ids = s.select(query)
+            let done = std.sys.Clock.now()
+            let elapsed = loaded.saturating_sub(start) / 1000
+            let filter = done.saturating_sub(loaded) / 1000
+            .Ok("{\"operations\":${s.operations.len()},\"matches\":${ids.len()},\"load_us\":$elapsed,\"filter_us\":$filter}\n")
+        }
+    }
+}
+
 priv fn print_status(text: str) -> u8 needs { std.sys.Stdio } {
     if (try std.sys.Stdio.write_out(text)) is .Ok(_) { 0 } else { 1 }
 }
@@ -28,15 +44,16 @@ fn cli() -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.S
     let .Some(command) = std.sys.Env.arg(0) else { return .None }
     if command == "--version" { return .Some(print_status("BloodSuite $VERSION\n")) }
     if command == "--help" || command == "-h" {
-        return .Some(print_status("BloodSuite $VERSION\n  bloodsuite [--demo | FILE.har]\n  bloodsuite --check-har FILE.har [FILTER]\n  bloodsuite --version\n"))
+        return .Some(print_status("BloodSuite $VERSION\n  bloodsuite [--demo | FILE.har]\n  bloodsuite --check-har FILE.har [FILTER]\n  bloodsuite --check-api FILE.yaml [FILTER]\n  bloodsuite --version\n"))
     }
-    if command != "--check-har" { return .None }
+    if command != "--check-har" && command != "--check-api" { return .None }
     let .Some(path) = std.sys.Env.arg(1) else {
-        std.sys.Stdio.eprintln("Usage: bloodsuite --check-har FILE.har [FILTER]")
+        std.sys.Stdio.eprintln("Usage: bloodsuite $command FILE [FILTER]")
         return .Some(2)
     }
     let query = std.sys.Env.arg(2) ?? ""
-    match check_har(path, query) {
+    let result = if command == "--check-api" { check_api(path, query) } else { check_har(path, query) }
+    match move result {
         .Ok(text) => .Some(print_status(text))
         .Err(reason) => {
             std.sys.Stdio.eprintln(reason)

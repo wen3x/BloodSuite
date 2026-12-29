@@ -1,0 +1,114 @@
+openapi: 3.1.0
+info:
+  title: Notes
+  version: 1.0.0
+  description: Small offline example for the BloodSuite API workspace.
+paths:
+  /notes:
+    post:
+      operationId: createNote
+      summary: Create a note
+      requestBody:
+        $ref: '#/components/requestBodies/Note'
+      responses:
+        '201':
+          description: Note created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Note'
+        '422':
+          $ref: '#/components/responses/Invalid'
+    get:
+      operationId: listNotes
+      summary: List recent notes
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 10}
+      responses:
+        '200':
+          description: Recent notes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Note'
+  /notes/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer, minimum: 1, example: 42}
+    get:
+      summary: Read a note
+      operationId: showNote
+      responses:
+        '200':
+          description: Note found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Note'
+        '404':
+          $ref: '#/components/responses/Missing'
+    put:
+      summary: Replace a note
+      operationId: replaceNote
+      requestBody:
+        $ref: '#/components/requestBodies/Note'
+      responses:
+        '200':
+          description: Changes saved
+          content:
+            application/json:
+              example: {id: 42, title: Review complete, pinned: true, labels: [work]}
+              schema:
+                $ref: '#/components/schemas/Note'
+        '404':
+          $ref: '#/components/responses/Missing'
+        '422':
+          $ref: '#/components/responses/Invalid'
+    delete:
+      summary: Delete a note
+      operationId: deleteNote
+      responses:
+        '204':
+          description: Removed
+        '404':
+          $ref: '#/components/responses/Missing'
+components:
+  requestBodies:
+    Note:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Note'
+  schemas:
+    Note:
+      type: object
+      required: [id, title]
+      additionalProperties: false
+      properties:
+        id: {type: integer, minimum: 1, readOnly: true, example: 42}
+        title: {type: string, minLength: 1, maxLength: 120, example: Release checklist}
+        pinned: {type: boolean, default: false}
+        labels:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+            enum: [work, home, travel]
+  responses:
+    Missing:
+      description: Note missing
+      content:
+        application/problem+json:
+          example: {title: Note not found, status: 404}
+    Invalid:
+      description: Invalid input
+      content:
+        application/problem+json:
+          example: {title: Check the note fields, status: 422}
