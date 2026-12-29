@@ -93,3 +93,12 @@ test "pager uses the scrolled viewport when selection is out of sight" {
     a.travel(3, .PageUp)
     assert a.start(3) == 4 && a.cursor == 4
 }
+
+test "cancelled imports discard staged entries even at the last checkpoint" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("log.har", r#"{"log":{"entries":[{"request":{"method":"GET","url":"https://localhost/one"},"response":{"status":200}}]}}"#)?
+        let result = load_monitored("log.har", |count| { count == 0 })
+        assert result is .Err(message) && message == "Import cancelled"
+        assert load_archive("log.har") is .Ok(a) && a.ids == [0u64] && a.selected == .Some(0)
+    }
+}

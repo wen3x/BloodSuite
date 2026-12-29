@@ -77,18 +77,37 @@ fn example_archive() -> Archive {
 }
 
 fn load_archive(path: str) -> Result<Archive, str> needs { std.sys.Fs } {
+    load_monitored(path, |_| { true })
+}
+
+fn load_monitored(path: str, checkpoint: |u64| -> bool) -> Result<Archive, str> needs { std.sys.Fs } {
+    if !checkpoint(0) { return .Err("Import cancelled") }
     let .Ok(data) = try std.sys.Fs.read_regular_bounded(path, har.MAX_ARCHIVE_BYTES) else {
         return .Err("Choose a readable, regular file up to 64 MiB.")
     }
     let name = std.path.file_name(path) ?? "Imported HAR"
-    let records = try {
-        har.parse(data.view_of())?
+    if !checkpoint(0) { return .Err("Import cancelled") }
+    let staged = Archive { name: move name }
+    try {
+        har.visit(data.view_of(), |move record| {
+            let count = staged.rows.len()
+            if count % 128 == 0 && !checkpoint(count) {
+                false
+            } else {
+                staged.ids.push(count)
+                staged.rows.push(history.Row.from_record(move record))
+                true
+            }
+        })?
     } catch {
+        har.ImportError.Cancelled => return .Err("Import cancelled")
         har.ImportError.InvalidLog => return .Err("Expected a HAR 1.2 log with an entries array.")
         har.ImportError.InvalidEntry(n) => return .Err("Entry $n has invalid or missing HTTP fields.")
         har.ImportError.TooManyEntries => return .Err("This archive exceeds 100,000 requests.")
         har.ImportError.TooManyHeaders => return .Err("This archive exceeds 500,000 headers.")
         har.ImportError.TooLarge => return .Err("This archive exceeds 64 MiB.")
     }
-    .Ok(Archive.from_log(move name, move records))
+    if !checkpoint(staged.rows.len()) { return .Err("Import cancelled") }
+    staged.focus_row(0)
+    .Ok(move staged)
 }

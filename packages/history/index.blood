@@ -21,13 +21,15 @@ pub struct Row {
     note: str = ""
 }
 
+pub fn Row.from_record(move record: wire.Exchange) -> Row {
+    let route = wire.route(record.request.url)
+    let search = std.text.lower("${record.request.method} ${route.host} ${route.path} ${record.response.status} ${record.response.body.mime}")
+    Row { record: move record, route: move route, search: move search }
+}
+
 pub fn prepare(move messages: Vec<wire.Exchange>) -> Vec<Row> {
     let rows = Vec.with_capacity<Row>(messages.len())
-    for record in move messages {
-        let route = wire.route(record.request.url)
-        let search = std.text.lower("${record.request.method} ${route.host} ${route.path} ${record.response.status} ${record.response.body.mime}")
-        rows.push(Row { record: move record, route: move route, search: move search })
-    }
+    for record in move messages { rows.push(Row.from_record(move record)) }
     move rows
 }
 

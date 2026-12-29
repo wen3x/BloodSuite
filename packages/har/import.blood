@@ -8,6 +8,7 @@ priv const MAX_HEADERS: u64 = 500_000
 
 @derive(Copy, Eq, Show)
 pub enum ImportError {
+    Cancelled
     TooLarge
     InvalidLog
     InvalidEntry(u64)
@@ -63,9 +64,12 @@ priv fn exchange(entry: std.json.Cursor, mut remaining: u64) -> wire.Exchange fa
     }
 }
 
-pub fn parse(bytes: [u8]) -> Vec<wire.Exchange> fails { ImportError } {
+/// Deliver records in source order without a second vector of exchanges.
+/// Keep partial output private until this returns. A false result cancels the import.
+@inline
+pub fn visit(bytes: [u8], emit: |move wire.Exchange| -> bool) fails { ImportError } {
     if bytes.len > MAX_ARCHIVE_BYTES { fail .TooLarge }
-    let rows: Vec<wire.Exchange> = []
+    let count = 0u64
     let remaining = MAX_HEADERS
     try {
         let docs = std.json.Cursor.new(bytes)
@@ -75,21 +79,30 @@ pub fn parse(bytes: [u8]) -> Vec<wire.Exchange> fails { ImportError } {
         if log.str_or("version", "1.2")? != "1.2" { fail ImportError.InvalidLog }
         let items = log.field("entries")?
         while items.next_elem()? is .Some(item) {
-            if rows.len() == MAX_ENTRIES { fail ImportError.TooManyEntries }
+            if count == MAX_ENTRIES { fail ImportError.TooManyEntries }
             let record = try {
                 exchange(item, mut remaining)?
             } catch {
-                std.json.Bad { .. } => fail ImportError.InvalidEntry(rows.len() + 1)
+                std.json.Bad { .. } => fail ImportError.InvalidEntry(count + 1)
                 _ => ?
             }
             if record.request.method == "" || record.request.url == "" || record.response.status > 999 {
-                fail ImportError.InvalidEntry(rows.len() + 1)
+                fail ImportError.InvalidEntry(count + 1)
             }
-            rows.push(move record)
+            if !emit(move record) { fail ImportError.Cancelled }
+            count += 1
         }
     } catch {
         std.json.Bad { .. } => fail .InvalidLog
         _ => ?
     }
+}
+
+pub fn parse(bytes: [u8]) -> Vec<wire.Exchange> fails { ImportError } {
+    let rows: Vec<wire.Exchange> = []
+    visit(bytes, |move record| {
+        rows.push(move record)
+        true
+    })?
     move rows
 }

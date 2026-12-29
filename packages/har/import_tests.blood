@@ -40,3 +40,15 @@ test "reads 10000 entries in original order" {
     assert rows.len() == 10_000
     assert rows[9999].request.url == "http://localhost/9999"
 }
+
+test "visitor stops on cancellation before decoding another entry" {
+    let src = r#"{"log":{"entries":[{"request":{"method":"GET","url":"http://localhost/one"},"response":{"status":200}},{"request":{}}]}}"#
+    let count = 0u64
+    let result = try visit(src, |move item| {
+        count += 1
+        assert item.request.url.ends_with("/one")
+        false
+    })
+    assert result is .Err(.Cancelled)
+    assert count == 1
+}
