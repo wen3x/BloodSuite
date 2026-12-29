@@ -52,3 +52,25 @@ test "visitor stops on cancellation before decoding another entry" {
     assert result is .Err(.Cancelled)
     assert count == 1
 }
+
+test "keep connection identity, partial phases and optional stream IDs" {
+    let rows = parse(r#"{"log":{"entries":[
+        {"request":{"method":"GET","url":"https://localhost/a"},"response":{"status":200,"httpVersion":"h2"},
+         "connection":"41","_streamId":3,"timings":{"blocked":0,"dns":-1,"connect":8.1,"ssl":3,"send":0.5,"wait":25.22,"receive":1}},
+        {"request":{"method":"GET","url":"https://localhost/b"},"response":{"status":204},
+         "connection":41,"timings":{"wait":0}},
+        {"request":{"method":"GET","url":"https://localhost/c"},"response":{"status":0},"_streamId":"unknown"}
+    ]}}"#)?
+    assert rows[0].connection == "41" && rows[1].connection == "41"
+    assert rows[0].stream_id == .Some(3) && rows[1].stream_id is .None
+    let t = rows[0].timings
+    assert t.dns == -1.0 && t.blocked == 0.0 && t.connect == 8.1 && t.tls == 3.0
+    assert t.send == 0.5 && t.wait == 25.22 && t.receive == 1.0
+    assert rows[1].timings.wait == 0.0 && rows[1].timings.blocked == -1.0
+    assert rows[2].timings.wait == -1.0 && rows[2].connection == "" && rows[2].stream_id is .None
+}
+
+test "reject invalid phase values with the entry number only" {
+    let input = r#"{"log":{"entries":[{"request":{"method":"GET","url":"https://localhost/"},"response":{"status":200},"timings":{"send":"soon"}}]}}"#
+    assert (try parse(input)) is .Err(.InvalidEntry(1))
+}

@@ -33,6 +33,9 @@ pub struct Exchange {
     response: Response
     duration_ms: f64 = -1.0
     started: str = ""
+    timings: Timings = Timings {}
+    connection: str = ""
+    stream_id: Option<u64> = .None
 }
 
 /// Summary rows never include userinfo, the query or the fragment.
@@ -60,7 +63,8 @@ pub fn Header.sensitive(h: Header) -> bool {
     let name = std.text.lower(h.name.trim())
     name == "authorization" || name == "proxy-authorization" || name == "cookie"
         || name == "set-cookie" || name == "x-api-key" || name == "api-key"
-        || ((name == "referer" || name == "location") && (h.value.contains("?") || h.value.contains("@")))
+        || ((name == "referer" || name == "location" || name == ":path" || name == ":authority" || name == "host")
+            && (h.value.contains("?") || h.value.contains("@") || h.value.contains("#")))
         || name.contains("token") || name.contains("secret")
 }
 

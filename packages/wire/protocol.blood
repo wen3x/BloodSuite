@@ -1,0 +1,46 @@
+/// Versions as written by common browser exporters. Preserve both original
+/// strings in the exchange. Prefer the negotiated response for the table.
+namespace wire
+
+@derive(Copy, Eq)
+pub enum Version { Unknown, Http10, Http11, Http2, Http3 }
+
+pub fn version(raw: str) -> Version {
+    if raw.len > 24 { return .Unknown }
+    match std.text.lower(raw.trim()) {
+        "http/1.0" | "1.0" => .Http10
+        "http/1.1" | "1.1" => .Http11
+        "http/2.0" | "http/2" | "h2" | "h2c" => .Http2
+        "http/3.0" | "http/3" | "h3" => .Http3
+        _ => .Unknown
+    }
+}
+
+pub fn Exchange.version(item: Exchange) -> Version {
+    let reply = version(item.response.protocol)
+    if reply != .Unknown { return reply }
+    version(item.request.protocol)
+}
+
+pub fn Version.label(v: Version) -> str {
+    match v {
+        .Http10 => "HTTP/1.0"
+        .Http11 => "HTTP/1.1"
+        .Http2 => "HTTP/2"
+        .Http3 => "HTTP/3"
+        .Unknown => "—"
+    }
+}
+
+/// HAR 1.2 uses -1 for unavailable phases and includes TLS inside connect.
+/// Keep unreported durations distinct from zero, including reused connections.
+@derive(Copy)
+pub struct Timings {
+    blocked: f64 = -1.0
+    dns: f64 = -1.0
+    connect: f64 = -1.0
+    tls: f64 = -1.0
+    send: f64 = -1.0
+    wait: f64 = -1.0
+    receive: f64 = -1.0
+}

@@ -39,6 +39,35 @@ priv fn body(obj: std.json.Cursor, key: str) -> wire.Body fails { std.json.Bad }
     }
 }
 
+priv fn timings(entry: std.json.Cursor) -> wire.Timings fails { std.json.Bad } {
+    let .Some(t) = entry.opt_field("timings")? else { return wire.Timings {} }
+    wire.Timings {
+        blocked: t.f64_or("blocked", -1.0)?
+        dns: t.f64_or("dns", -1.0)?
+        connect: t.f64_or("connect", -1.0)?
+        tls: t.f64_or("ssl", -1.0)?
+        send: t.f64_or("send", -1.0)?
+        wait: t.f64_or("wait", -1.0)?
+        receive: t.f64_or("receive", -1.0)?
+    }
+}
+
+// Some exporters use a numeric connection identifier. Unknown extension
+// formats should not prevent inspection of an otherwise readable log.
+priv fn connection(entry: std.json.Cursor) -> str fails { std.json.Bad } {
+    let .Some(value) = entry.opt_field("connection")? else { return "" }
+    if value.kind()? == .Str { return value.as_str()? }
+    if (try value.as_u64()) is .Ok(id) { return "$id" }
+    ""
+}
+
+priv fn stream_id(entry: std.json.Cursor) -> Option<u64> fails { std.json.Bad } {
+    if entry.opt_field("_streamId")? is .Some(raw) && (try raw.as_u64()) is .Ok(id) {
+        return .Some(id)
+    }
+    .None
+}
+
 priv fn exchange(entry: std.json.Cursor, mut remaining: u64) -> wire.Exchange fails { std.json.Bad, ImportError } {
     let req = entry.field("request")?
     let res = entry.field("response")?
@@ -61,6 +90,9 @@ priv fn exchange(entry: std.json.Cursor, mut remaining: u64) -> wire.Exchange fa
         response: move response
         duration_ms: entry.f64_or("time", -1.0)?
         started: entry.str_or("startedDateTime", "")?
+        timings: timings(entry)?
+        connection: connection(entry)?
+        stream_id: stream_id(entry)?
     }
 }
 

@@ -28,3 +28,27 @@ test "bounded previews never split a character or include a private redirect" {
     assert header_lines(headers[1..], true, 10) == "Other: т…"
     assert header_lines(headers, true, 0) == "…"
 }
+
+test "mask query strings and userinfo in exported pseudo-headers" {
+    let fields = [
+        Header { name: ":authority", value: "person@example.test" },
+        Header { name: ":path", value: "/items?q=sample" },
+        Header { name: ":method", value: "GET" },
+        Header { name: "Host", value: "example.test" }
+    ]
+    assert header_lines(fields, false, 1024) == ":authority: [hidden]\r\n:path: [hidden]\r\n:method: GET\r\nHost: example.test\r\n"
+    assert header_lines(fields, true, 1024).contains("?q=sample")
+}
+
+test "recognize captured versions while preserving both recorded labels" {
+    for v in ["h2", "h2c", "http/2.0", " HTTP/2 "] { assert version(v) == .Http2 }
+    for v in ["h3", "http/3.0", "HTTP/3"] { assert version(v) == .Http3 }
+    assert version("HTTP/1.0") == .Http10 && version("h20") == .Unknown
+    let ex = Exchange {
+        request: Request { method: "GET", url: "https://example.test", protocol: "HTTP/1.1" }
+        response: Response { status: 200 }
+    }
+    assert ex.version() == .Http11
+    ex.response.protocol = "h2"
+    assert ex.version().label() == "HTTP/2" && ex.request.protocol == "HTTP/1.1"
+}
