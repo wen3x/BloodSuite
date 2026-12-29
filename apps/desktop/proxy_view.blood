@@ -1,0 +1,72 @@
+namespace desktop
+
+fn proxy_setup(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let compact = v.height() < 660.0
+    v.col("setup", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed(598.0), gap: if compact { 11.0 } else { 18.0 } }) { mut v =>
+            label(mut v, "tag", "PROXY   /   HTTP 1.1", p.accent, 12.0, ui.FACE_MONO)
+            label(mut v, "title", "Pause requests to a local API", p.text, 30.0, ui.FACE_BOLD)
+            if s.contract.spec is .Some(spec) && s.contract.selected is .Some(id) {
+                let draft = s.contract.draft
+                let split = std.text.find(draft.target, "?") ?? draft.target.len
+                let path = draft.target[..split].clone()
+                let cap = v.style(ui.Style { bg: .Some(p.surface), radius: 8.0, border: .Some(p.line), border_w: 1.0 })
+                v.col("endpoint", ui.Box { style: cap, gap: 12.0, pad: ui.Insets.all(17.0) }) { mut v =>
+                    v.row("selected", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                        label(mut v, "name", cell_text(s.contract.name, 250.0), p.dim, 13.0, ui.FACE_MEDIUM)
+                        v.space()
+                        button(mut v, "choose", "Change in API", p, .Normal, .Go(.Api))
+                    }
+                    label(mut v, "path", cell_text(path, 542.0), p.text, 17.0, ui.FACE_MONO)
+                    let verb = spec.operations[id].method
+                    label(mut v, "hint", "Includes $verb and other supported methods on this path.", p.dim, 12.5, ui.FACE_REGULAR)
+                }
+                v.row("destination", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    label(mut v, "prefix", "http://127.0.0.1", p.text, 15.0, ui.FACE_MONO)
+                    label(mut v, "separator", ":", p.dim, 15.0, ui.FACE_MONO)
+                    field(mut v, "port", "Port of your running local API", s.local_port, p, |move text| { Msg.Lab(.Port(move text)) })
+                    v.on_key(.Enter, ui.Mods {}, .Lab(.StartLocal))
+                }
+                if s.browser.problem != "" {
+                    label(mut v, "problem", s.browser.problem, p.accent, 13.0, ui.FACE_MEDIUM)
+                } else {
+                    label(mut v, "info", "A new listener starts paused. Open its URL or use your own test client.", p.dim, 13.0, ui.FACE_REGULAR)
+                }
+            } else {
+                intro_step(mut v, p, "01", "Choose an OpenAPI operation", "Open your local YAML or JSON file and select an endpoint in API.")
+                intro_step(mut v, p, "02", "Connect a development server", "Enter its port on 127.0.0.1 and start the local HTTP listener.")
+                intro_step(mut v, p, "03", "Review each request", "Edit a JSON draft, forward it once or cancel it before delivery.")
+            }
+            rule(mut v, "line", p)
+            v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                if s.contract.spec is .Some(_) {
+                    button(mut v, "start", "Start Proxy", p, .Primary, .Lab(.StartLocal))
+                } else {
+                    button(mut v, "open", "Open API file", p, .Primary, .Go(.Open))
+                }
+                if s.lab_size() > 0 { button(mut v, "local", "Local history", p, .Normal, .Lab(.ViewHistory)) }
+                v.space()
+                button(mut v, "example", "Try example store", p, .Muted, .Lab(.Example))
+            }
+            label(mut v, "notice", "Test data only. No cookies, credentials or system proxy changes.", p.dim, 12.5, ui.FACE_REGULAR)
+        }
+    }
+}
+
+fn local_waiting(b: BrowserLab, mut v: ui.View<Msg>, p: Palette, endpoint: proxy.Scope) {
+    if b.sending {
+        label(mut v, "title", "Waiting for the local API", p.text, 20.0, ui.FACE_SEMIBOLD)
+        label(mut v, "note", "Request released. No automatic retries.", p.dim, 13.0, ui.FACE_REGULAR)
+        return
+    }
+    let title = if b.rule == .Off { "Requests pass through" } else { "Waiting for a request" }
+    label(mut v, "title", title, p.text, 21.0, ui.FACE_SEMIBOLD)
+    label(mut v, "endpoint", "127.0.0.1:${endpoint.port}${cell_text(endpoint.path, 200.0)}", p.blue, 13.0, ui.FACE_MONO)
+    label(mut v, "verbs", endpoint.methods(), p.dim, 13.0, ui.FACE_MONO)
+    label(mut v, "tip1", "Open the listener URL in your browser.", p.text, 13.0, ui.FACE_MEDIUM)
+    button(mut v, "copy", "Copy listener URL", p, .Primary, .Lab(.CopyAddress))
+    if b.problem != "" { label(mut v, "problem", b.problem, p.amber, 12.5, ui.FACE_MEDIUM) }
+    v.space()
+    label(mut v, "tip2", "For a native test client add this header", p.dim, 12.0, ui.FACE_REGULAR)
+    label(mut v, "header", "X-BloodSuite-Local: 1", p.text, 13.0, ui.FACE_MONO)
+}

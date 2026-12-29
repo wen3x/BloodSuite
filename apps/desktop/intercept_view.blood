@@ -1,6 +1,6 @@
 namespace desktop
 
-priv fn intro_step(mut v: ui.View<Msg>, p: Palette, index: str, title: str, help: str) {
+fn intro_step(mut v: ui.View<Msg>, p: Palette, index: str, title: str, help: str) {
     v.row(index, ui.Box { align: .Center, gap: 18.0 }) { mut v =>
         let style = v.style(ui.Style { bg: .Some(p.tint), radius: 8.0 })
         v.col("badge", ui.Box { w: .Fixed(42.0), h: .Fixed(42.0), align: .Center, justify: .Center, style }) { mut v =>
@@ -25,7 +25,9 @@ priv fn lab_intro(s: State, mut v: ui.View<Msg>, p: Palette) {
             rule(mut v, "line", p)
             v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                 button(mut v, "start", "Start browser lab", p, .Primary, .Lab(.Start))
-                if s.lab_size() > 0 { button(mut v, "history", "Lab history", p, .Normal, .Lab(.ViewHistory)) }
+                if s.lab_size() > 0 { button(mut v, "history", "Local history", p, .Normal, .Lab(.ViewHistory)) }
+                v.space()
+                button(mut v, "setup", "Local API Proxy", p, .Muted, .Lab(.Setup))
             }
             if s.browser.problem != "" {
                 label(mut v, "problem", s.browser.problem, p.accent, 13.0, ui.FACE_MEDIUM)
@@ -38,16 +40,17 @@ priv fn lab_intro(s: State, mut v: ui.View<Msg>, p: Palette) {
 
 priv fn lab_bar(s: State, mut v: ui.View<Msg>, p: Palette) {
     let b = s.browser
+    let local = b.endpoint is .Some(_)
     v.row("listener", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(18.0, 10.0) }) { mut v =>
         v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: v.style(ui.Style { bg: .Some(p.green), radius: 4.0 }) })
-        label(mut v, "name", "Browser lab", p.text, 15.0, ui.FACE_SEMIBOLD)
-        label(mut v, "address", b.address(), p.dim, 13.0, ui.FACE_MONO)
+        label(mut v, "name", if local { "Local Proxy" } else { "Browser lab" }, p.text, 15.0, ui.FACE_SEMIBOLD)
+        label(mut v, "address", cell_text(b.address(), v.width() - 536.0), p.dim, 13.0, ui.FACE_MONO)
         button(mut v, "copy", "Copy URL", p, .Normal, .Lab(.CopyAddress))
         v.space()
         if s.lab_size() > 0 {
             button(mut v, "history", "History   ${s.lab_size()}", p, .Plain, .Lab(.ViewHistory))
         }
-        button(mut v, "stop", "Stop lab", p, .Normal, .Lab(.Stop))
+        button(mut v, "stop", if local { "Stop Proxy" } else { "Stop lab" }, p, .Normal, .Lab(.Stop))
     }
     rule(mut v, "line1", p)
     v.row("rules", ui.Box { gap: 7.0, align: .Center, pad: ui.Insets.xy(18.0, 8.0), style: surface(mut v, p.surface) }) { mut v =>
@@ -57,7 +60,7 @@ priv fn lab_bar(s: State, mut v: ui.View<Msg>, p: Palette) {
             button(mut v, name, name, p, if mode == b.rule { .Active } else { .Muted }, .Lab(.Pause(mode)))
         }
         v.space()
-        let status = if b.ticket == 0 { "${b.handled} handled" } else { "Paused    ${b.remaining} s left" }
+        let status = if b.sending { "Sending…" } else if b.ticket == 0 { "${b.handled} handled" } else { "Paused    ${b.remaining} s left" }
         label(mut v, "status", status, if b.ticket == 0 { p.dim } else { p.amber }, 13.0, ui.FACE_MONO)
     }
     rule(mut v, "line2", p)
@@ -78,7 +81,7 @@ fn code_block(mut v: ui.View<Msg>, key: str, text: str, p: Palette) {
 
 priv fn edit_paused(b: BrowserLab, mut v: ui.View<Msg>, p: Palette) {
     let changed = b.pending != b.edit
-    let invalid = b.edit.issue()
+    let invalid = b.issue()
     v.row("header", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
         label(mut v, "title", "Paused request", p.text, 19.0, ui.FACE_SEMIBOLD)
         if changed { label(mut v, "changed", "Edited", p.amber, 12.0, ui.FACE_MEDIUM) }
@@ -87,11 +90,14 @@ priv fn edit_paused(b: BrowserLab, mut v: ui.View<Msg>, p: Palette) {
         button(mut v, "copy", "Copy", p, .Normal, .Lab(.CopyRequest))
     }
     v.row("method", ui.Box { gap: 3.0 }) { mut v =>
-        for method in ["GET", "POST", "PATCH", "DELETE"] {
+        for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+            if b.endpoint is .Some(endpoint) {
+                if !endpoint.accepts(method) { continue }
+            } else if method == "PUT" { continue }
             button(mut v, method, method, p, if b.edit.method == method { .Active } else { .Muted }, .Lab(.Method(method.clone())))
         }
     }
-    field(mut v, "target", "Store API path", b.edit.target, p, |move text| { Msg.Lab(.Target(move text)) })
+    field(mut v, "target", if b.endpoint is .Some(_) { "Endpoint path and query" } else { "Store API path" }, b.edit.target, p, |move text| { Msg.Lab(.Target(move text)) })
     label(mut v, "bodyLabel", "JSON body", p.dim, 13.0, ui.FACE_MEDIUM)
     field(mut v, "body", "No body", b.edit.body, p, |move text| { Msg.Lab(.Body(move text)) })
     if invalid != "" { label(mut v, "invalid", invalid, p.amber, 12.0, ui.FACE_MEDIUM) }
@@ -105,7 +111,7 @@ priv fn edit_paused(b: BrowserLab, mut v: ui.View<Msg>, p: Palette) {
             button(mut v, "forward", "Forward   Ctrl Enter", p, .Primary, .Lab(.Forward))
         }
         button(mut v, "drop", "Cancel request", p, .Normal, .Lab(.Drop))
-        if v.width() > 990.0 { button(mut v, "repeat", "Repeater  Ctrl R", p, .Plain, .Repeat(.FromLab)) }
+        if v.width() > 990.0 && b.endpoint is .None { button(mut v, "repeat", "Repeater  Ctrl R", p, .Plain, .Repeat(.FromLab)) }
     }
 }
 
@@ -127,18 +133,21 @@ priv fn lab_waiting(b: BrowserLab, mut v: ui.View<Msg>, p: Palette) {
 
 fn intercept(s: State, mut v: ui.View<Msg>, p: Palette) {
     let b = s.browser
-    if b.phase == .Idle { lab_intro(s, mut v, p); return }
+    if b.phase == .Idle {
+        if s.use_proxy { proxy_setup(s, mut v, p) } else { lab_intro(s, mut v, p) }
+        return
+    }
     if b.phase != .Ready {
-        let title = if b.phase == .Starting { "Opening local store…" } else { "Stopping local store…" }
+        let title = if b.phase == .Starting { "Opening listener…" } else { "Stopping listener…" }
         v.col("status", ui.Box { align: .Center, justify: .Center, h: .Fill }) { mut v =>
             label(mut v, "message", title, p.dim, 15.0, ui.FACE_MEDIUM)
         }
         return
     }
-    let paused = b.ticket != 0
+    let paused = b.ticket != 0 && !b.sending
     if paused {
         v.key(.Enter, ui.Mods { cmd: true }, .Lab(.Forward))
-        v.key(.Char { ch: 114 }, ui.Mods { cmd: true }, .Repeat(.FromLab))
+        if b.endpoint is .None { v.key(.Char { ch: 114 }, ui.Mods { cmd: true }, .Repeat(.FromLab)) }
     }
     let width = v.width()
     let compact = v.height() < 675.0
@@ -149,12 +158,15 @@ fn intercept(s: State, mut v: ui.View<Msg>, p: Palette) {
             let gap = if compact { 8.0 } else { 15.0 }
             let pad = ui.Insets.all(if compact { 14.0 } else { 20.0 })
             v.col("editor", ui.Box { w: .Fixed((width - 42.0) / 2.0), h: .Fill, gap, pad, style: card }) { mut v =>
-                if paused { edit_paused(b, mut v, p) } else { lab_waiting(b, mut v, p) }
+                if paused { edit_paused(b, mut v, p) }
+                else if b.endpoint is .Some(endpoint) { local_waiting(b, mut v, p, endpoint) }
+                else { lab_waiting(b, mut v, p) }
             }
             v.col("inspector", ui.Box { w: .Fill, h: .Fill, gap, pad, style: card }) { mut v =>
-                let title = if paused { "Original request" } else { "Last response" }
+                let title = if b.sending { "Released request" } else if paused { "Original request" } else { "Last response" }
                 label(mut v, "title", title, p.text, 16.0, ui.FACE_SEMIBOLD)
-                if paused { code_block(mut v, "before", request_text(b.pending, b.port), p) }
+                if b.sending { code_block(mut v, "released", b.draft_text(b.edit), p) }
+                else if paused { code_block(mut v, "before", b.draft_text(b.pending), p) }
                 else if b.last != "" {
                     label(mut v, "summary", history.clip(b.summary, 44), p.green, 13.0, ui.FACE_MONO)
                     code_block(mut v, "after", b.last, p)

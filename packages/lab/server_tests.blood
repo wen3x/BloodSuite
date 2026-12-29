@@ -35,7 +35,7 @@ priv fn round_trip(b: Bridge, port: u16) -> bool needs { std.sys.Net, std.sys.Cl
 }
 
 test "loopback listener waits for an edited cart before replying and restarts" {
-    provide { std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.tasks.PoolTasks, http.Client.Stub(.empty()) } {
         let b = Bridge.new()
         defer Bridge.release(move b)
         let success = scope {

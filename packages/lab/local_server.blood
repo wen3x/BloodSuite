@@ -1,0 +1,82 @@
+/// A separate listener profile for a local development service. The browser
+/// client is optional. Only explicit same-origin or native requests marked
+/// for this listener are accepted. There is no generic forwarding handler.
+namespace lab
+
+priv fn json_input(mime: str) -> bool {
+    let end = std.text.find(mime, ";") ?? mime.len
+    std.text.lower(mime[..end].trim()) == "application/json"
+}
+
+priv fn eligible(req: http.Request, host: str) -> bool {
+    if req.header("X-BloodSuite-Local") != .Some("1") { return false }
+    if req.header("Sec-Fetch-Site") is .Some(site) && site != "same-origin" { return false }
+    if req.header("Origin") is .Some(origin) && origin != "http://$host" { return false }
+    if req.header("Authorization") is .Some(_) || req.header("Proxy-Authorization") is .Some(_) { return false }
+    if req.header("Upgrade") is .Some(_) || req.header("Content-Encoding") is .Some(_) { return false }
+    if req.body_bytes().len > 0 {
+        let .Some(mime) = req.header("Content-Type") else { return false }
+        if !json_input(mime) { return false }
+    }
+    true
+}
+
+layer LocalSite(bridge: Bridge, port: u16, scope: proxy.Scope): http.App needs { http.Client } {
+    fn routes(mut routes: http.RouterBuilder) fails { http.RouteConflict } {
+        routes.add(.Get, "/*path", 1)?
+        routes.add(.Post, "/*path", 2)?
+        routes.add(.Put, "/*path", 3)?
+        routes.add(.Patch, "/*path", 4)?
+        routes.add(.Delete, "/*path", 5)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let host = "127.0.0.1:$port"
+        if scope.port == port || req.header("Host") != .Some(host.clone()) { return http.Response.status(403) }
+        let target = http.target(req.rx.view_of(), req.head())
+        if !target.starts_with("/") || target.starts_with("//") { return http.Response.status(400) }
+        if req.method() == .Get && req.header("X-BloodSuite-Local") is .None {
+            if target == "/__bloodsuite/client.css" { return asset("text/css; charset=utf-8", console_style()) }
+            if target == "/__bloodsuite/client.js" { return asset("text/javascript; charset=utf-8", console_script()) }
+            if target == scope.path { return asset("text/html; charset=utf-8", console_page(scope)) }
+        }
+        if !eligible(req, host) { return http.Response.status(403) }
+        let method = http.method_name(req.method())
+        if !scope.accepts(method) { return http.Response.status(405) }
+        let .Ok(body) = try std.bytes.to_str(req.body_bytes()) else { return http.Response.status(400) }
+        if (try scope.check(method, target, body)) is .Err(_) {
+            return json(400, r#"{"error":"Use the selected endpoint and a bounded JSON request"}"#)
+        }
+        let draft = store.Draft { method: move method, target: move target, body: move body }
+        let id = bridge.open_request(move draft)
+        if id == 0 { return http.Response.status(503) }
+        let decision = bridge.await_reply(id, TIMEOUT_SECONDS * 1_000_000_000)
+        if decision.forward is .Some(approved) {
+            if !bridge.serving() { return http.Response.status(503) }
+            let response = relay(scope, approved)
+            let status = response.status.to_u16()
+            let text = match response.body.content { .Some(data) => data.clone(), .None => "" }
+            bridge.completed(id, move response)
+            return json(status, move text)
+        }
+        json(decision.status, decision.body.clone())
+    }
+}
+
+fn serve_local(bridge: Bridge, endpoint: proxy.Scope) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.Client } {
+    let listener = try { http.listen(0)? } catch { std.sys.IoError { .. } => return false }
+    defer { std.sys.Net.close(move listener) ?? () }
+    let .Ok(port) = try std.sys.Net.local_port(listener) else { return false }
+    if port == endpoint.port { return false }
+    let options = http.ServeOptions {
+        max_conns: 8, tick_ms: .Some(50), drain_ms: 100
+        config: http.Config { max_body: proxy.MAX_BODY, idle_ms: 10_000, max_requests: 20 }
+    }
+    provide { LocalSite(bridge, port, endpoint) } {
+        if !bridge.ready(port) { return false }
+        let result: Option<()> = try http.serve_on(listener, options, |_| {
+            if bridge.serving() { http.TickAction.Continue } else { http.TickAction.Stop }
+        })
+        result is .Some(_)
+    }
+}

@@ -1,0 +1,64 @@
+namespace desktop
+
+priv fn proxy_notes() -> api.Session fails { openapi.Error } {
+    let source = "openapi: 3.1.0\npaths: { /notes: {post: {}, get: {}} }"
+    let spec = openapi.parse(source)?
+    api.Session.open("notes.yaml", move spec)
+}
+
+test "starting Proxy requires a selected local endpoint and resets the pause rule" {
+    provide { ui.WindowHost, std.sys.Clock.Fixed } {
+        let s = State { page: .Intercept, local_port: "4567" }
+        let b = lab.Bridge.new()
+        defer lab.Bridge.release(move b)
+        let cmds = ui.Cmds.new<Msg>()
+        s.control_lab(.StartLocal, b, 0, mut cmds)
+        assert s.browser.phase == .Idle && s.browser.problem != ""
+        s.contract = proxy_notes()?
+        s.control_lab(.Pause(.Off), b, 0, mut cmds)
+        s.control_lab(.Port("not a port"), b, 0, mut cmds)
+        s.control_lab(.StartLocal, b, 0, mut cmds)
+        assert s.browser.phase == .Idle && s.browser.problem == proxy.Error.Port.message()
+        s.control_lab(.Port("4567"), b, 0, mut cmds)
+        s.control_lab(.StartLocal, b, 0, mut cmds)
+        assert s.browser.phase == .Starting && s.browser.rule == .All
+        assert s.browser.endpoint is .Some(ep) && ep.path == "/notes" && ep.port == 4567
+        s.control_lab(.Stop, b, 0, mut cmds)
+        b.shutdown()
+    }
+}
+
+test "record the original and the forwarded draft once, isolated from the opened file" {
+    let s = State { archive: example_archive(), contract: proxy_notes()? }
+    let .Some(spec) = s.contract.spec else { assert false; return }
+    let endpoint = proxy.Scope.for_operation(spec, 0, "/notes", "4567")?
+    s.browser = BrowserLab { phase: .Ready, endpoint: .Some(move endpoint), port: 24567 }
+    assert s.browser.address() == "http://127.0.0.1:24567/notes"
+    let draft = store.Draft { method: "POST", target: "/notes", body: r#"{"title":"Initial"}"# }
+    s.browser.take(45, move draft, 50)
+    s.browser.edit.target = "/outside"
+    assert s.browser.issue() != "" && s.browser.draft_text(s.browser.edit) == ""
+    s.browser.edit.target = "/notes"
+    s.browser.edit.body = r#"{"title":"Кот"}"#
+    assert s.browser.issue() == "" && s.browser.draft_text(s.browser.edit).contains("Content-Length: 18")
+    s.browser.sending = true
+    s.finish_local(store.reply(201, r#"{"id":42}"#), 100_000_050)
+    assert s.browser.ticket == 0 && !s.browser.sending && s.browser.handled == 1
+    assert s.lab_size() == 1 && s.archive.selected == .Some(2)
+    s.show_lab(true)
+    assert s.archive.rows[0].original.contains("Initial") && !s.archive.rows[0].original.contains("Кот")
+    assert s.archive.request_text.contains("Кот") && s.archive.rows[0].record.duration_ms == 100.0
+    assert s.archive.rows[0].record.request.url == "http://127.0.0.1:4567/notes"
+    assert s.archive.rows[0].record.response.status == 201
+}
+
+test "Proxy setup fits the minimum desktop and exposes an explicit start button" {
+    let scene = ui.Scene.open<Msg>(512, 820.0, 560.0)
+    let shell = ui.Window.headless(.Dark)
+    let s = State { page: .Intercept, contract: proxy_notes()? }
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let panel = ui.key("workspace").child("setup").child("panel")
+    let .Some(port) = scene.rect_of(panel.child("destination").child("port")) else { assert false; return }
+    let .Some(start) = scene.rect_of(panel.child("actions").child("start")) else { assert false; return }
+    assert port.w > 260.0 && port.y + port.h < start.y && start.y + start.h < 530.0
+}

@@ -1,0 +1,50 @@
+/// The worker sends a single JSON request to a developer-selected IPv4
+/// loopback endpoint. No redirects, retries, cookies or client header copying.
+namespace lab
+
+priv fn invalid_reply() -> wire.Response {
+    store.reply(502, r#"{"error":"Expected a bounded JSON reply from the local API"}"#)
+}
+
+fn relay(scope: proxy.Scope, draft: store.Draft) -> wire.Response needs { http.Client } {
+    let .Ok(request) = try scope.request(draft.method, draft.target, draft.body) else {
+        return store.reply(400, r#"{"error":"Request outside the local endpoint"}"#)
+    }
+    let method: http.Method = match request.method {
+        "GET" => .Get
+        "POST" => .Post
+        "PATCH" => .Patch
+        "PUT" => .Put
+        "DELETE" => .Delete
+        _ => return store.reply(405, r#"{"error":"Unsupported method"}"#)
+    }
+    let timeout = http.ClientTimeout { connect_ms: 750, headers_ms: 2500, idle_ms: 1250, total_ms: 4000 }
+    let base = http.ClientRequest.new(method, request.url)
+        .with_timeout(timeout)
+        .with_max_response_bytes(proxy.MAX_RESPONSE)
+    let .Ok(call) = try base.with_header("Accept", "application/json") else { return invalid_reply() }
+    if draft.body != "" { call = call.with_json_body(draft.body) }
+    let answer = try http.Client.execute(call)
+    match move answer {
+        .Err(.Request { kind: .Timeout { .. }, .. }) =>
+            store.reply(504, r#"{"error":"Local API timed out. Delivery is uncertain."}"#)
+        .Err(_) => store.reply(502, r#"{"error":"Local API exchange failed. Check the server before resending."}"#)
+        .Ok(response) => {
+            if response.status < 200 || response.status > 599 { return invalid_reply() }
+            if response.status >= 300 && response.status < 400 {
+                return store.reply(502, r#"{"error":"The local API returned a redirect. No redirect was followed."}"#)
+            }
+            if response.bytes().len > proxy.MAX_RESPONSE { return invalid_reply() }
+            let .Ok(text) = try response.text() else { return invalid_reply() }
+            if text != "" {
+                if response.header("Content-Type") is .Some(mime) {
+                    let end = std.text.find(mime, ";") ?? mime.len
+                    let kind = std.text.lower(mime[..end].trim())
+                    if kind != "application/json" && !kind.ends_with("+json") { return invalid_reply() }
+                }
+                if (try std.json.decode_value_bytes(text, 32)) is .Err(_) { return invalid_reply() }
+            }
+            store.reply(response.status.to_u64(), move text)
+        }
+    }
+}

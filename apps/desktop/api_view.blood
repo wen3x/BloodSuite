@@ -88,6 +88,7 @@ priv fn api_header(mut v: ui.View<Msg>, p: Palette, a: api.Session, spec: openap
         v.space()
         if a.changed() > 0 { label(mut v, "edited", "${a.changed()} edited", p.amber, 12.0, ui.FACE_MEDIUM) }
         label(mut v, "offline", "Offline", p.green, 13.0, ui.FACE_MEDIUM)
+        button(mut v, "proxy", "Proxy", p, .Normal, .Lab(.Setup))
         button(mut v, "open", "Open file", p, .Normal, .Go(.Open))
         button(mut v, "close", if confirm { "Discard edits" } else { "Close API" }, p, if confirm { .Primary } else { .Muted }, .Api(.Close))
     }

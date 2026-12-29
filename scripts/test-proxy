@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Exercise a real application process, an independent local server and a synthetic client."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import time
+
+from proxy_support import ProxyWindow, local_api, request
+from x11_support import application, isolate, require
+
+
+def exercise(window, server):
+    address = window.start_proxy(server.server_port)
+    receipts = server.receipts
+    response = request(address, marked=False)
+    require(response[0], 200)
+    if b'Local HTTP Proxy' not in response[1]:
+        raise AssertionError('Missing local test client')
+    for path in ['/other', '/notes?access_token=ignored', 'http://127.0.0.1:8080/notes']:
+        if request(address, path=path)[0] not in {400, 403, 404}:
+            raise AssertionError('A request outside the configured profile was accepted')
+    for h in [{'Host': 'other.test'}, {'Origin': 'http://other.test'}, {'Authorization': 'fixture'}]:
+        require(request(address, headers=h)[0], 403)
+    require(request(address, 'POST', data=b'{}', marked=False)[0], 403)
+    require(receipts, [])
+    print('Checked client admission, endpoint matching and destination restrictions')
+
+    original = b'{"title":"Initial"}'
+    edited = '{"title":"Кот"}'
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def pause():
+            task = pool.submit(request, address, 'POST', '/notes', original,
+                               {'Cookie': 'fixture=ignored', 'X-Unrelated': 'ignored'})
+            time.sleep(0.55)
+            if task.done():
+                raise AssertionError(f'POST did not pause, status {task.result()[0]}')
+            return task
+
+        pending = pause()
+        require(receipts, [])
+        window.edit_body(edited)
+        copied = window.draft()
+        require(copied.split('\n\n')[1], edited)
+        if 'Content-Length: 18' not in copied or 'ignored' in copied:
+            raise AssertionError('Incorrect draft reconstruction')
+        require(receipts, [])
+        window.key('ctrl+Return')
+        status, data, headers = pending.result(timeout=7)
+        require(status, 201)
+        require(json.loads(data), {'data': {'title': 'Кот'}, 'bytes': 18})
+        require(headers.get('set-cookie'), None)
+        require(len(receipts), 1)
+        verb, path, body, fields = receipts[0]
+        require((verb, path, body), ('POST', '/notes', edited.encode()))
+        lower = {k.lower(): v for k, v in fields.items()}
+        require(lower['content-length'], '18')
+        require(lower['host'], f'127.0.0.1:{server.server_port}')
+        for field in ['cookie', 'authorization', 'x-unrelated', 'x-bloodsuite-local']:
+            require(lower.get(field), None)
+        print('Proved exact delivery of the edited UTF-8 body once, without client credentials')
+
+        cancelled = pause()
+        window.click(239, 730)
+        require(cancelled.result(timeout=4)[0], 499)
+        require(len(receipts), 1)
+        window.changes_only()
+        require(request(address, path='/notes?limit=1')[0], 200)
+        require(receipts[-1][1], '/notes?limit=1')
+        again = pause()
+        window.click(239, 730)
+        require(again.result(timeout=4)[0], 499)
+        require(len(receipts), 2)
+        print('Verified cancellation before delivery and automatic reads in Changes only')
+
+        window.off()
+        for case, expected in [('redirect', 502), ('large', 502), ('invalid', 502),
+                               ('empty', 204), ('slow', 504)]:
+            before = len(receipts)
+            result = request(address, 'POST', '/notes?case=' + case, original)
+            require(result[0], expected)
+            require(len(receipts), before + 1)
+        require(request(address, 'POST', '/notes', original)[0], 201)
+        print('Verified no redirect, no retries, bounded replies, timeout and recovery')
+
+        window.click(104, 132)  # Pause all
+        before = len(receipts)
+        stopped = pause()
+        window.stop()
+        require(stopped.result(timeout=5)[0], 504)
+        require(len(receipts), before)
+        address = window.start_proxy(server.server_port)
+        restarted = pause()
+        window.key('ctrl+Return')
+        require(restarted.result(timeout=5)[0], 201)
+        require(len(receipts), before + 1)
+        require(receipts[-1][2], original)
+        window.stop()
+        print('Verified stop with a waiting client and clean restart')
+
+
+if __name__ == '__main__':
+    isolate(__file__)
+    with local_api() as upstream, application('examples/notes.yaml', window_type=ProxyWindow) as app:
+        exercise(app, upstream)

@@ -1,0 +1,85 @@
+/// The listener owns network I/O. Desktop actions can release a numbered
+/// request once, or cancel it before it has crossed the worker boundary.
+namespace desktop
+
+fn State.start_local(mut s: State, channel: lab.Bridge, mut cmds: ui.Cmds<Msg>) {
+    if s.browser.phase != .Idle { return }
+    let .Some(spec) = s.contract.spec else { s.browser.problem = proxy.Error.Operation.message(); return }
+    let .Some(id) = s.contract.selected else { s.browser.problem = proxy.Error.Operation.message(); return }
+    let chosen = try proxy.Scope.for_operation(spec, id, s.contract.draft.target, s.local_port)
+    match move chosen {
+        .Err(reason) => s.browser.problem = reason.message()
+        .Ok(endpoint) => {
+            if !channel.start_local(endpoint) {
+                s.browser.problem = "The local listener is unavailable."
+                return
+            }
+            // Each new local destination starts paused, even if a different
+            // session was previously set to pass write requests automatically.
+            s.browser = BrowserLab { phase: .Starting, endpoint: .Some(move endpoint), rule: .All }
+            cmds.after(std.time.millis(20), .Lab(.Poll))
+        }
+    }
+}
+
+fn BrowserLab.issue(client: BrowserLab) -> str {
+    let .Some(endpoint) = client.endpoint else { return client.edit.issue() }
+    let draft = client.edit
+    if (try endpoint.check(draft.method, draft.target, draft.body)) is .Err(reason) {
+        return reason.message()
+    }
+    ""
+}
+
+fn BrowserLab.draft_text(client: BrowserLab, draft: store.Draft) -> str {
+    let .Some(endpoint) = client.endpoint else { return request_text(draft, client.port) }
+    let .Ok(request) = try endpoint.request(draft.method, draft.target, draft.body) else { return "" }
+    let headers = wire.header_lines(request.headers, false, 4096)
+    "${draft.method} ${draft.target} HTTP/1.1\r\n$headers\r\n${draft.body}"
+}
+
+fn State.decide_local(mut s: State, channel: lab.Bridge, drop: bool, now: u64) {
+    if drop {
+        let response = store.reply(499, r#"{"error":"Cancelled in BloodSuite"}"#)
+        if channel.respond(s.browser.ticket, response) {
+            s.browser.edit = s.browser.pending.clone()
+            s.finish_local(move response, now)
+            return
+        }
+    } else {
+        let issue = s.browser.issue()
+        if issue != "" { s.browser.problem = move issue; return }
+        if channel.forward(s.browser.ticket, s.browser.edit) {
+            s.browser.sending = true
+            s.browser.problem = ""
+            return
+        }
+    }
+    s.browser.problem = "This request is no longer waiting."
+    s.browser.clear_pending()
+}
+
+fn State.finish_local(mut s: State, move response: wire.Response, now: u64) {
+    let .Some(endpoint) = s.browser.endpoint else { return }
+    let draft = s.browser.edit
+    let .Ok(request) = try endpoint.request(draft.method, draft.target, draft.body) else {
+        s.browser.clear_pending()
+        s.browser.problem = "The local request no longer matches this endpoint."
+        return
+    }
+    let original = if draft != s.browser.pending { s.browser.draft_text(s.browser.pending) } else { "" }
+    s.browser.handled += 1
+    s.browser.summary = "${draft.method} ${endpoint.path}    ·    ${response.status}"
+    s.browser.last = "Empty response"
+    if response.body.content is .Some(text) && text != "" {
+        s.browser.last = std.json.format_pretty(text) ?? text.clone()
+    }
+    let exchange = wire.Exchange {
+        request: move request
+        response: move response
+        duration_ms: s.browser.elapsed(now).to_f64() / 1_000_000.0
+    }
+    s.browser.clear_pending()
+    s.browser.problem = ""
+    s.save_exchange(move exchange, move original)
+}

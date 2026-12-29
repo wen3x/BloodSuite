@@ -63,6 +63,8 @@ struct State {
     alternate: Archive = Archive {}
     showing_lab: bool = false
     browser: BrowserLab = BrowserLab {}
+    use_proxy: bool = true
+    local_port: str = ""
     deck: repeater.Deck = repeater.Deck {}
     h2: lab.Http2 = lab.Http2.new()
     repeat_frames: bool = false
@@ -106,6 +108,7 @@ fn State.finish_import(mut s: State, move result: Result<Loaded, str>) {
     match move result {
         .Ok(.Contract(session)) => {
             s.contract = move session
+            s.use_proxy = true
             s.go(.Api)
             s.path = ""
         }
@@ -163,6 +166,7 @@ fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui
         .Split { percent, phase } => s.resize(percent, phase)
         .ResetSplit => { s.split = 50; s.remember() }
         .Example => {
+            s.use_proxy = false
             s.replace_file(example_archive())
             s.go(.History)
         }
@@ -254,7 +258,7 @@ pub fn main() -> u8 {
             s.notice = "Preferences unavailable"
         }
         if std.sys.Env.arg(0) is .Some(arg) {
-            if arg == "--demo" { s.replace_file(example_archive()); s.page = .History }
+            if arg == "--demo" { s.use_proxy = false; s.replace_file(example_archive()); s.page = .History }
             else if !arg.starts_with("--") { s.path = arg.clone(); s.open() }
         }
         let sh = ui.Window.open(1230.0, 812.0, "BloodSuite", .Dark, .Standard { min_w_pt: 820.0, min_h_pt: 560.0 })
@@ -272,7 +276,13 @@ pub fn main() -> u8 {
                     provide { std.sys.SystemFs } { jobs.run() }
                 }
                 let listener = fork {
-                    provide { std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live } { bridge.run() }
+                    // Only the worker receives the single-hop HTTP adapter. The
+                    // local profile builds a numeric loopback URL from its scope.
+                    provide {
+                        std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live
+                        std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup
+                        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true })
+                    } { bridge.run() }
                 }
                 sh.run_with(mut scene, mut s, 16, draw, |mut state, move msg, move cmds| {
                     provide { std.sys.SystemFs, std.sys.Clock.Live, ui.WindowHost } {

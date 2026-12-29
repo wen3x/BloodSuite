@@ -30,7 +30,7 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>, p: Palette) {
         filter_button(mut v, p, a.filter, .Failed, "Failed")
         filter_button(mut v, p, a.filter, .Marked, "Marked")
         if s.alternate.name != "" {
-            button(mut v, "switch", if s.showing_lab { "File log" } else { "Lab log" }, p, .Normal, .SwitchLog)
+            button(mut v, "switch", if s.showing_lab { "File log" } else { "Local log" }, p, .Normal, .SwitchLog)
         }
         button(mut v, "open", "Open HAR", p, .Normal, .Go(.Open))
     }

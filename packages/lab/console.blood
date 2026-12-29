@@ -1,0 +1,96 @@
+/// A test client served by the loopback listener itself. No contract data,
+/// personal browser fields or example values are embedded into the page.
+namespace lab
+
+fn console_page(scope: proxy.Scope) -> str {
+    let options = ""
+    for name in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+        if scope.accepts(name) { options.push("<option>$name</option>") }
+    }
+    let top = r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Local API · BloodSuite</title>
+<link rel="stylesheet" href="/__bloodsuite/client.css"><script defer src="/__bloodsuite/client.js"></script></head>
+<body><main>
+<header><strong><i></i> BloodSuite</strong><span>Local HTTP Proxy</span></header>
+<h1>Test a local API</h1>
+<p>Use test data. Review paused requests in the BloodSuite desktop window.</p>
+<section><h2>Request</h2><div class="row"><select aria-label="Method" id="method">"#
+    // The path can only contain unreserved ASCII and slashes. The port is u16.
+    let target = "</select><code>127.0.0.1:${scope.port}${scope.path}</code></div>"
+    let bottom = r#"<label>Query <input id="query" placeholder="limit=3" autocomplete="off" spellcheck="false"></label>
+<label id="body-row">JSON body<textarea id="body" spellcheck="false" rows="5">{}</textarea></label>
+<div class="row"><button id="send" type="button">Send request</button><span id="status" role="status">Ready</span></div></section>
+<section><h2>Response</h2><pre id="result">No response yet</pre></section>
+<footer>One local endpoint · No cookies or authorization headers are forwarded.</footer>
+</main></body></html>"#
+    "$top$options$target$bottom"
+}
+
+fn console_script() -> str {
+    r#"'use strict';
+const byId = name => document.getElementById(name);
+const method = byId('method'), send = byId('send'), body = byId('body');
+const statusText = byId('status'), result = byId('result');
+function refresh() {
+  byId('body-row').hidden = method.value === 'GET' || method.value === 'DELETE';
+}
+method.addEventListener('change', refresh);
+refresh();
+send.addEventListener('click', async () => {
+  const write = !byId('body-row').hidden;
+  const text = body.value;
+  if (write && text.length) {
+    try { JSON.parse(text); }
+    catch { statusText.textContent = 'Check the JSON body'; body.focus(); return; }
+  }
+  const query = byId('query').value.replace(/^\?/, '');
+  const headers = {'X-BloodSuite-Local': '1'};
+  if (write && text.length) headers['Content-Type'] = 'application/json';
+  send.disabled = true;
+  statusText.textContent = 'Waiting for BloodSuite…';
+  result.textContent = '';
+  try {
+    const reply = await fetch(location.pathname + (query ? '?' + query : ''), {
+      method: method.value, headers, body: write && text.length ? text : undefined,
+      credentials: 'omit', cache: 'no-store', redirect: 'error', mode: 'same-origin'
+    });
+    const data = await reply.text();
+    statusText.textContent = 'HTTP ' + reply.status;
+    try { result.textContent = JSON.stringify(JSON.parse(data), null, 2); }
+    catch { result.textContent = data || 'Empty response'; }
+  } catch {
+    statusText.textContent = 'Listener unavailable';
+    result.textContent = 'Check the desktop window and copy the current listener URL.';
+  } finally { send.disabled = false; }
+});"#
+}
+
+fn console_style() -> str {
+    r#"* {box-sizing:border-box}
+:root {color-scheme:dark;font:15px/1.5 system-ui,sans-serif;background:#0e0f13;color:#f2f1f6}
+main {max-width:780px;padding:24px;margin:auto}
+header,.row {display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header {justify-content:space-between;margin-bottom:42px}
+i {display:inline-block;width:12px;height:12px;transform:rotate(45deg);background:#ff526d;margin-right:8px}
+strong {font-size:19px}
+header span,#status {color:#58dbab;font-size:14px}
+h1 {font-size:32px;letter-spacing:-.7px;margin:0}
+p,footer,label {color:#a1a3b4}
+p {margin:4px 0 25px}
+section {padding:22px;border:1px solid #2a2c36;border-radius:12px;margin:14px 0;background:#15161c}
+h2 {font-size:16px;margin:0 0 14px}
+code,pre,select,textarea,input {font:14px/1.55 ui-monospace,monospace}
+select,textarea,input,pre {color:#f2f1f6;border:1px solid #353645;border-radius:6px;padding:10px;background:#0e0f13}
+select {color:#87b2ff}
+code {overflow-wrap:anywhere;flex:1}
+textarea,input,pre {display:block;width:100%;margin:5px 0 0}
+textarea {resize:vertical}
+pre {min-height:84px;white-space:pre-wrap;overflow-wrap:anywhere}
+label {display:block;font-size:13px;margin:15px 0}
+[hidden] {display:none}
+button {border:0;background:#d72d4e;border-radius:6px;padding:12px 19px;font-weight:650;color:white;cursor:pointer}
+button:hover {background:#ed395b}
+button:disabled {background:#40414a;cursor:progress}
+footer {font-size:13px;margin-top:18px}"#
+}

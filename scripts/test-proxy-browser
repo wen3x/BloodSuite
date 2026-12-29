@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Exercise the local API console in a temporary Chromium profile."""
+import json
+import shutil
+import time
+
+from playwright.sync_api import expect, sync_playwright
+
+from proxy_support import ProxyWindow, local_api
+from x11_support import application, isolate, require
+
+
+def exercise(window, server, page):
+    address = window.start_proxy(server.server_port)
+    require(page.goto(address).status, 200)
+    expect(page).to_have_title('Local API · BloodSuite')
+    page.locator('#method').select_option('POST')
+    page.locator('#body').fill('{"title":"Draft"}')
+    page.locator('#send').click()
+    expect(page.locator('#status')).to_have_text('Waiting for BloodSuite…')
+    window.focus()
+    time.sleep(0.5)
+    require(server.receipts, [])
+    window.edit_body('{"title":"Готово"}')
+    window.key('ctrl+Return')
+    expect(page.locator('#status')).to_have_text('HTTP 201')
+    require(json.loads(page.locator('#result').inner_text())['data']['title'], 'Готово')
+    require(len(server.receipts), 1)
+    window.changes_only()
+    page.locator('#method').select_option('GET')
+    page.locator('#query').fill('limit=5')
+    page.locator('#send').click()
+    expect(page.locator('#status')).to_have_text('HTTP 200')
+    require(server.receipts[-1][1], '/notes?limit=5')
+    page.locator('#method').select_option('POST')
+    page.locator('#send').click()
+    expect(page.locator('#status')).to_have_text('Waiting for BloodSuite…')
+    time.sleep(0.4)
+    window.click(239, 730)
+    expect(page.locator('#status')).to_have_text('HTTP 499')
+    require(len(server.receipts), 2)
+    window.stop()
+    print('Checked the local browser console with edited, automatic and cancelled requests')
+
+
+if __name__ == '__main__':
+    isolate(__file__)
+    with local_api() as upstream, application('examples/notes.yaml', window_type=ProxyWindow) as app:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=shutil.which('chromium'), headless=True)
+            page = browser.new_page(viewport={'width': 1150, 'height': 820})
+            page.set_default_timeout(10000)
+            try:
+                exercise(app, upstream, page)
+            finally:
+                browser.close()

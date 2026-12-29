@@ -20,7 +20,7 @@ fn State.save_exchange(mut s: State, move exchange: wire.Exchange, move original
 }
 
 fn Archive.record_lab(mut a: Archive, move row: history.Row) {
-    a.name = "Browser lab"
+    a.name = "Local traffic"
     if a.rows.len() >= LAB_HISTORY_LIMIT {
         let .Ok(_) = try a.rows.remove(0) else { return }
         if a.selected is .Some(id) {

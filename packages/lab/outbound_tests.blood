@@ -1,0 +1,84 @@
+namespace lab
+
+priv fn endpoint() -> proxy.Scope fails { openapi.Error, proxy.Error } {
+    let spec = openapi.parse("openapi: 3.1.0\npaths: { /notes: {get: {}, post: {}} }")?
+    proxy.Scope.for_operation(spec, 0, "/notes", "4567")?
+}
+
+test "approved requests use one fixed local service, generated headers and the exact edit" {
+    let scope = endpoint()?
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_json(.Post, "/notes", 201, true)
+        let draft = store.Draft { method: "POST", target: "/notes", body: r#"{"title":"Local"}"# }
+        let answer = relay(scope, draft)
+        assert answer.status == 201 && answer.body.content == .Some("true")
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 1
+        assert requests[0].url == "http://127.0.0.1:4567/notes" && requests[0].method == .Post
+        assert requests[0].body is .Json { data } && data == draft.body
+        assert requests[0].headers.get("Cookie") is .None && requests[0].headers.get("Authorization") is .None
+        assert requests[0].timeout.total_ms == 4000 && requests[0].max_response_bytes == proxy.MAX_RESPONSE
+        draft.target = "/other"
+        assert relay(scope, draft).status == 400 && http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "never retry a failed write or follow a local server redirect" {
+    let scope = endpoint()?
+    let draft = store.Draft { method: "POST", target: "/notes", body: "{}" }
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/notes", 302, "")
+        let redirect = relay(scope, draft)
+        assert redirect.status == 502 && http.ClientStubCtrl.request_count() == 1
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_error(.Post, .Exact { path: "/notes" }, .Timeout { phase: .Header })
+        assert relay(scope, draft).status == 504 && http.ClientStubCtrl.request_count() == 2
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/notes", 200, "not json")
+        assert relay(scope, draft).status == 502 && http.ClientStubCtrl.request_count() == 3
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/notes", 200, std.text.repeat("A", proxy.MAX_RESPONSE + 1))
+        assert relay(scope, draft).status == 502 && http.ClientStubCtrl.request_count() == 4
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+priv fn call_local(b: Bridge, endpoint: proxy.Scope, method: http.Method, path: str, headers: str, body: str = "") -> http.Response needs { http.Client } {
+    provide { LocalSite(b, 8123, endpoint) } {
+        http.call(method, path, headers, body)
+    }
+}
+
+test "local listener only exposes a test console and marked requests on its registered endpoint" {
+    provide { http.Client.Stub(.empty()) } {
+        let scope = endpoint()?
+        let b = Bridge.new()
+        defer Bridge.release(move b)
+        let host = "Host: 127.0.0.1:8123"
+        let marked = "$host\r\nX-BloodSuite-Local: 1"
+        let home = call_local(b, scope, .Get, "/notes", host)
+        assert home.status == 200 && home.header("Content-Security-Policy") is .Some(_)
+        assert call_local(b, scope, .Get, "/__bloodsuite/client.js", host).status == 200
+        assert call_local(b, scope, .Get, "/notes", "Host: localhost:8123").status == 403
+        assert call_local(b, scope, .Get, "/notes", "$marked\r\nOrigin: https://other.test").status == 403
+        assert call_local(b, scope, .Get, "/notes", "$marked\r\nAuthorization: private").status == 403
+        assert call_local(b, scope, .Get, "/other", marked).status == 400
+        assert call_local(b, scope, .Get, "/notes", "$marked\r\nSec-Fetch-Site: cross-site").status == 403
+        assert call_local(b, scope, .Post, "/notes", marked, "{}").status == 403
+        assert call_local(b, scope, .Delete, "/notes", marked).status == 405
+        assert call_local(b, scope, .Get, "/notes", marked).status == 503
+        assert b.poll() is .None
+        b.shutdown()
+    }
+}
+
+test "the Store profile cannot release a draft to the local HTTP client" {
+    let b = Bridge.new()
+    defer Bridge.release(move b)
+    assert b.start()
+    let id = b.open_request(store.Draft {})
+    assert !b.forward(id, store.Draft {})
+    assert b.respond(id, store.reply(499, "{}"))
+    assert b.await_reply(id, 50_000_000).forward is .None
+    b.shutdown()
+}

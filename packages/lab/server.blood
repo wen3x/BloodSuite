@@ -2,7 +2,7 @@
 /// upstream, URL forwarding, cookies, or access to personal browser sessions.
 namespace lab
 
-priv fn asset(media: str, move body: str) -> http.Response {
+fn asset(media: str, move body: str) -> http.Response {
     http.Response.ok(move body)
         .with_content_type(media)
         .with_header("Cache-Control", "no-store")
@@ -11,7 +11,7 @@ priv fn asset(media: str, move body: str) -> http.Response {
         .with_header("Referrer-Policy", "no-referrer")
 }
 
-priv fn json(code: u16, move message: str) -> http.Response {
+fn json(code: u16, move message: str) -> http.Response {
     http.Response.text(code, move message).with_content_type("application/json").with_header("Cache-Control", "no-store")
 }
 
@@ -57,7 +57,7 @@ layer Site(bridge: Bridge, port: u16): http.App {
         if draft.issue() != "" { return http.Response.status(400) }
         let id = bridge.open_request(move draft)
         if id == 0 { return json(503, r#"{"error":"Store is busy"}"#) }
-        let Reply { status, body: text } = bridge.await_reply(id, TIMEOUT_SECONDS * 1_000_000_000)
+        let Reply { status, body: text, .. } = bridge.await_reply(id, TIMEOUT_SECONDS * 1_000_000_000)
         json(status, move text)
     }
 }

@@ -32,9 +32,9 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 v.spacer("gap2", .Fixed(4.0), .Hug)
             }
             tab(mut v, s, p, .Home, "Home")
-            let paused = s.browser.ticket != 0
+            let paused = s.browser.ticket != 0 && !s.browser.sending
             let active = s.page == .Intercept || paused
-            button(mut v, "intercept", if paused { "Intercept  •" } else { "Intercept" }, p, if active { .Active } else { .Muted }, .Go(.Intercept))
+            button(mut v, "intercept", if paused { "Proxy  •" } else { "Proxy" }, p, if active { .Active } else { .Muted }, .Go(.Intercept))
             tab(mut v, s, p, .History, if narrow { "History" } else { "HTTP history" })
             tab(mut v, s, p, .Repeater, "Repeater")
             tab(mut v, s, p, .Streams, "Streams")
@@ -58,7 +58,9 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         v.row("status", ui.Box { h: .Fixed(30.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(18.0, 0.0), style: surface(mut v, p.surface) }) { mut v =>
             v.rect("led", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: v.style(ui.Style { bg: .Some(p.green), radius: 4.0 }) })
             let live = s.browser.phase == .Ready
-            let local = if s.browser.ticket != 0 { "Request paused" } else if live { "Browser lab running" } else { "Local session" }
+            let local = if s.browser.sending { "Request released" } else if s.browser.ticket != 0 { "Request paused" }
+                else if live && s.browser.endpoint is .Some(_) { "Local Proxy running" }
+                else if live { "Browser lab running" } else { "Local session" }
             label(mut v, "local", local, if live { p.green } else { p.dim }, 12.0, ui.FACE_MEDIUM)
             if s.page != .Api && s.archive.name != "" { label(mut v, "archive", " /   ${history.clip(s.archive.name, 32)}", p.dim, 12.0, ui.FACE_REGULAR) }
             v.space()
@@ -90,7 +92,7 @@ priv fn landing(s: State, mut v: ui.View<Msg>, p: Palette) {
                 label(mut v, "title", "Inspect HTTP traffic", p.text, 34.0, ui.FACE_BOLD)
                 label(mut v, "help", "Inspect a local archive, open an API or run the browser lab.", p.dim, 15.0, ui.FACE_REGULAR)
                 v.row("start", ui.Box { gap: 10.0, pad: ui.Insets { top: 6.0, bottom: 14.0 } }) { mut v =>
-                    button(mut v, "lab", "Browser lab", p, .Primary, .Go(.Intercept))
+                    button(mut v, "lab", "Proxy", p, .Primary, .Go(.Intercept))
                     button(mut v, "open", "Open HAR or API", p, .Normal, .Go(.Open))
                     if s.archive.name == "" {
                         button(mut v, "demo", "Explore example", p, .Normal, .Example)
@@ -121,7 +123,7 @@ priv fn landing(s: State, mut v: ui.View<Msg>, p: Palette) {
                 } else {
                     v.col("actions", ui.Box {}) { mut v =>
                         command(mut v, p, "Open HAR or API", "Ctrl O", .Go(.Open))
-                        command(mut v, p, "Browser lab and Intercept", "Ctrl 4", .Go(.Intercept))
+                        command(mut v, p, "Local Proxy and browser lab", "Ctrl 4", .Go(.Intercept))
                         command(mut v, p, "View HTTP history", "Ctrl 2", .Go(.History))
                         command(mut v, p, "Repeater", "Ctrl 5", .Go(.Repeater))
                         command(mut v, p, "WebSocket and SSE", "Ctrl 6", .Go(.Streams))

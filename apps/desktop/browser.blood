@@ -7,6 +7,10 @@ enum LabPhase { Idle, Starting, Ready, Stopping }
 enum PauseRule { All, Changes, Off }
 
 enum LabAction {
+    Setup
+    Example
+    Port(str)
+    StartLocal
     Start
     Stop
     Poll
@@ -24,6 +28,8 @@ enum LabAction {
 
 struct BrowserLab {
     phase: LabPhase = .Idle
+    endpoint: Option<proxy.Scope> = .None
+    sending: bool = false
     port: u16 = 0
     rule: PauseRule = .All
     ticket: u64 = 0
@@ -38,7 +44,10 @@ struct BrowserLab {
     handled: u64 = 0
 }
 
-fn BrowserLab.address(client: BrowserLab) -> str { "http://127.0.0.1:${client.port}/" }
+fn BrowserLab.address(client: BrowserLab) -> str {
+    let path = match client.endpoint { .Some(endpoint) => endpoint.path.clone(), .None => "/" }
+    "http://127.0.0.1:${client.port}$path"
+}
 
 fn pauses(rule: PauseRule, method: str) -> bool {
     rule == .All || (rule == .Changes && method != "GET")
@@ -53,6 +62,7 @@ fn request_text(d: store.Draft, port: u16) -> str {
 fn BrowserLab.elapsed(client: BrowserLab, now: u64) -> u64 { now.saturating_sub(client.started) }
 
 fn BrowserLab.take(mut client: BrowserLab, id: u64, move draft: store.Draft, now: u64) {
+    client.sending = false
     client.ticket = id
     client.started = now
     client.remaining = lab.TIMEOUT_SECONDS
@@ -62,6 +72,7 @@ fn BrowserLab.take(mut client: BrowserLab, id: u64, move draft: store.Draft, now
 }
 
 fn BrowserLab.clear_pending(mut client: BrowserLab) {
+    client.sending = false
     client.ticket = 0
     client.started = 0
     client.remaining = 0
@@ -70,7 +81,8 @@ fn BrowserLab.clear_pending(mut client: BrowserLab) {
 }
 
 fn State.decide(mut s: State, channel: lab.Bridge, drop: bool, now: u64) {
-    if s.browser.ticket == 0 || s.browser.phase != .Ready { return }
+    if s.browser.ticket == 0 || s.browser.phase != .Ready || s.browser.sending { return }
+    if s.browser.endpoint is .Some(_) { s.decide_local(channel, drop, now); return }
     let draft = if drop { s.browser.pending.clone() } else { s.browser.edit.clone() }
     let issue = draft.issue()
     if issue != "" { s.browser.problem = issue.clone(); return }
@@ -117,10 +129,15 @@ fn State.listen_events(mut s: State, channel: lab.Bridge, now: u64) {
                 s.browser.take(id, move draft, now)
                 if !pauses(s.browser.rule, s.browser.pending.method) { s.decide(channel, false, now) }
             }
+            .Some(.Completed { id, response }) => {
+                if s.browser.sending && s.browser.ticket == id {
+                    s.finish_local(move response, now)
+                }
+            }
             .Some(.Expired(id)) => {
                 if s.browser.ticket == id {
                     s.browser.clear_pending()
-                    s.browser.problem = "Request timed out. The cart was unchanged."
+                    s.browser.problem = "Request expired before forwarding."
                 }
             }
             .Some(.Stopped { failed }) => {
@@ -141,6 +158,17 @@ fn State.control_lab(mut s: State, move action: LabAction, channel: lab.Bridge, 
     let now = std.sys.Clock.now()
     if !(action is .Poll) { s.notice = "" }
     match move action {
+        .Setup => {
+            s.use_proxy = true
+            s.browser.problem = ""
+            s.go(.Intercept)
+        }
+        .Example => {
+            s.use_proxy = false
+            s.browser.problem = ""
+        }
+        .Port(value) => { s.local_port = move value; s.browser.problem = "" }
+        .StartLocal => s.start_local(channel, mut cmds)
         .Start => {
             if s.browser.phase == .Idle && channel.start() {
                 let rule = s.browser.rule
@@ -165,7 +193,7 @@ fn State.control_lab(mut s: State, move action: LabAction, channel: lab.Bridge, 
         .Target(value) => { s.browser.edit.target = move value; s.browser.problem = "" }
         .Body(value) => { s.browser.edit.body = move value; s.browser.problem = "" }
         .Restore => { s.browser.edit = s.browser.pending.clone(); s.browser.problem = "" }
-        .CopyRequest => s.notice = copy_status(host, request_text(s.browser.edit, s.browser.port))
+        .CopyRequest => s.notice = copy_status(host, s.browser.draft_text(s.browser.edit))
         .Forward => s.decide(channel, false, now)
         .Drop => s.decide(channel, true, now)
         .ViewHistory => { s.show_lab(true); s.go(.History) }
