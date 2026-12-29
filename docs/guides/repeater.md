@@ -6,7 +6,7 @@ Use Repeater to try changes against the built-in Store API. Each tab owns a sepa
 
 ## Start a request
 
-- Press **Ctrl+R** on an exchange in History or on a paused request in Intercept. A paused request stays paused and its 90-second deadline continues. Its copy starts with the current cart snapshot. Imported exchanges start with an empty cart.
+- Press **Ctrl+R** on an exchange in History or on a paused request in the example store. A paused request stays paused and its 90-second deadline continues. Its copy starts with the current cart snapshot. Imported exchanges start with an empty cart.
 - Open **Repeater** with **Ctrl+5** and choose **New request** to try a sample. **Ctrl+T** adds another tab. **Duplicate** copies the current draft and cart. **Ctrl+Tab** cycles between tabs.
 - **Paste** reads a raw HTTP request from the clipboard. It expects a request line, optional headers and a blank line before the body. The editor takes only the method, origin-form path and body. It omits the original host, query, fragment and headers. Bodies can still contain private data. Use test data.
 

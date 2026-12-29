@@ -56,6 +56,14 @@ The monotonic timer covers reading, decoding, indexing and the first pair of pre
 
 Run `scripts/test-streams` with Python 3, Xvfb, xauth, xdotool and xclip. This generates a temporary HAR containing a WebSocket conversation longer than the retention window, an SSE body in Base64 and a handshake without recorded messages. The test starts a fresh X server, exercises the native inspector, verifies the clipboard and returns to HTTP History at 820 × 560. It does not start a browser.
 
+The same X11 setup supports `scripts/test-api`, which opens `examples/notes.yaml`, tries different response examples, restores a previous run and copies an entry from a freshly generated HAR while its query is hidden.
+
+## Local HTTP Proxy integration
+
+Run `scripts/test-proxy` after building the desktop. It runs a Python test server separate from the BloodSuite process, drives a private X11 window and uses a synthetic HTTP client. Both ports are ephemeral on IPv4 loopback. The server counts deliveries and records the received test bytes in memory. The test compares those bytes with the edited draft and exercises errors and cancellation. No service needs to be running beforehand.
+
+With Chromium and the Python Playwright package installed, `scripts/test-proxy-browser` also exercises the browser client served by the listener. It uses a fresh browser context. Proxy and browser lab tests have separate initial states. Each expects a 1230 × 812 window at 1× scaling.
+
 ## Browser and native window smoke test
 
 After a development build, run `scripts/test-browser-lab` from the checkout. This optional integration test needs Xvfb, xauth, xdotool, xclip, Chromium, Python 3 and the Python Playwright package. None are required for normal desktop use. The script starts a private X server, gives BloodSuite a temporary configuration directory and launches an isolated headless Chromium session. Its only application traffic goes to the store URL copied from the test window.

@@ -13,6 +13,10 @@ Open a local OpenAPI 3.0, 3.1 or 3.2 YAML or JSON file using **Ctrl+O** or pass 
 
 Use **Ctrl+F** to search methods, paths, summaries and operation IDs. Press **Esc** to leave the search field. Use arrows, **Home**, **End** and the page keys to move through a large list. A dot marks an edited draft.
 
+![Notes operation with a generated request and example response](../images/api.png)
+
+To try the selected path with your own local development server, choose [Proxy](local-proxy.md). It requires a local port and a separate action to start a listener. **Run mock** always stays offline.
+
 ## Use a request from History
 
 Open the API and a HAR in either order. Select a History row and choose **To API** or press **Ctrl+Shift+R**. The app matches the HTTP method and path, preferring a literal path over a template. It ignores the original server and headers. Query parameters are omitted while **Mask fields** is in effect. Use **Reveal fields** before transferring to include the query. A second action confirms replacement of an existing edited draft. Unmatched operations and invalid bodies leave existing drafts intact.

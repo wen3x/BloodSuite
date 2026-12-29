@@ -1,12 +1,12 @@
 # 0003 · Local HTTP Proxy for a development API
 
-**Planned for the 1.0 release, with a working preview before 0.8.** The [browser lab](0002-local-browser-lab.md) remains available as a self-contained example. Its store cannot stand in for the independent server in the following acceptance checks.
+**[Working preview](../guides/local-proxy.md) in the development branch. Required for 1.0.** The [browser lab](0002-local-browser-lab.md) remains available as a self-contained example. Its store cannot stand in for the independent server in the following acceptance checks.
 
 ## Scope
 
 The developer starts a separate local test API, selects a loopback port and explicitly starts Proxy in BloodSuite. A dedicated client uses the displayed loopback address as its API base URL. BloodSuite can hold an HTTP/1.1 request before that API receives it. An edit changes only a draft. History retains the original alongside the forwarded request and the resulting status and body. A cancelled request never reaches the API.
 
-Start with UTF-8 JSON, one selected development API and an explicit set of routes. The local OpenAPI workspace supplies operation names, request formats and example payloads. Loading a document never starts a listener or calls its servers. Store settings and browser settings remain independent of Proxy.
+Each session permits UTF-8 JSON on one selected development API path and the supported methods declared for that path. The local OpenAPI workspace supplies operation names, request formats and example payloads. Loading a document never starts a listener or calls its servers. Store settings and browser settings remain independent of Proxy.
 
 ## Boundaries
 

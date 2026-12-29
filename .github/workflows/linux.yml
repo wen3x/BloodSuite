@@ -52,6 +52,10 @@ jobs:
           timeout 30 "$target"/bloodsuite-*/bloodsuite --demo --headless-render "$target/test.png" --frames 2
           test -s "$target/test.png"
           "$target"/bloodsuite-*/bloodsuite --check-api "$target"/bloodsuite-*/examples/notes.yaml replaceNote | grep -F '"operations":5,"matches":1'
+          set -- "$target"/bloodsuite-*/bloodsuite
+          export BLOODSUITE_TEST_APP="$1"
+          cd ..
+          timeout 90 scripts/test-proxy
       - name: Save a development snapshot
         uses: actions/upload-artifact@v4
         with:

@@ -16,9 +16,16 @@ It does not include a GPU driver.
 
 Ctrl+O opens the file view. Ctrl+K opens commands. Ctrl+, opens settings.
 Ctrl+I in History shows connection information and timing. Ctrl+6 opens
-WebSocket and SSE records from a HAR. Ctrl+4 opens the optional local
-browser lab. Ctrl+R copies a draft to Repeater. The browser lab and
-Repeater run a built-in example API and never contact an imported host.
+WebSocket and SSE records from a HAR. Ctrl+4 opens Proxy. Select Try
+example store to start the self-contained browser lab. Ctrl+R in History
+copies a draft to the in-memory Store Repeater.
+
+To connect your own test API, open its OpenAPI file, select an operation
+and press Ctrl+4. Enter the port of the running server on 127.0.0.1,
+start Proxy and open the copied listener URL in a browser. Forward sends
+the draft to that one local endpoint. Cancel request stops delivery.
+Use only test data. Stop Proxy when finished. No system proxy setup,
+certificates or authentication are required.
 
 Ctrl+7 opens the offline API workspace. Load a local OpenAPI 3 file in
 YAML or JSON, select an operation and press Ctrl+Enter. Ctrl+Page Down

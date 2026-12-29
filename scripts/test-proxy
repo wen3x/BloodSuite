@@ -2,6 +2,7 @@
 """Exercise a real application process, an independent local server and a synthetic client."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import socket
 import time
 
 from proxy_support import ProxyWindow, local_api, request
@@ -37,6 +38,10 @@ def exercise(window, server):
 
         pending = pause()
         require(receipts, [])
+        window.edit_body('{"title":')
+        window.key('ctrl+Return')
+        if pending.done() or receipts:
+            raise AssertionError('An invalid draft released a waiting request')
         window.edit_body(edited)
         copied = window.draft()
         require(copied.split('\n\n')[1], edited)
@@ -57,6 +62,15 @@ def exercise(window, server):
         for field in ['cookie', 'authorization', 'x-unrelated', 'x-bloodsuite-local']:
             require(lower.get(field), None)
         print('Proved exact delivery of the edited UTF-8 body once, without client credentials')
+
+        time.sleep(0.25)
+        window.key('ctrl+2')
+        require(window.copy(576, 242), copied)
+        require(json.loads(window.copy(1193, 242)), json.loads(data))
+        window.click(557, 282)  # Show original
+        require(window.copy(576, 242).split('\n\n')[1], original.decode())
+        window.key('ctrl+4')
+        print('Checked both request versions and the actual response in History')
 
         cancelled = pause()
         window.click(239, 730)
@@ -95,6 +109,19 @@ def exercise(window, server):
         require(receipts[-1][2], original)
         window.stop()
         print('Verified stop with a waiting client and clean restart')
+
+        with socket.socket() as unavailable:
+            unavailable.bind(('127.0.0.1', 0))  # Keep the port reserved without listening
+            address = window.start_proxy(unavailable.getsockname()[1])
+            window.off()
+            require(request(address)[0], 502)
+            window.stop()
+        address = window.start_proxy(server.server_port)
+        window.off()
+        require(request(address)[0], 200)
+        require(len(receipts), before + 2)
+        window.stop()
+        print('Checked an unavailable server and recovery on the next session')
 
 
 if __name__ == '__main__':

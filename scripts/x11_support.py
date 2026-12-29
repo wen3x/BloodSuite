@@ -9,7 +9,7 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = ROOT / 'build/bloodsuite'
+APP = Path(os.environ.get('BLOODSUITE_TEST_APP', ROOT / 'build/bloodsuite')).resolve()
 
 
 def run(*args, timeout=5):

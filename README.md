@@ -22,11 +22,19 @@ Drag the divider between Request and Response to adjust the inspector. Theme and
 
 File inspection and the decoder work offline. Imports are limited to 64 MiB, 100,000 entries and 500,000 headers. Raw views reconstruct the recorded fields, they are not byte-exact network captures. Common sensitive headers and URL parameters are hidden by default. **Bodies, paths and custom headers may still contain secrets.** Inspect the preview before copying it. Do not share real logs in issues.
 
-## Try a live request in the browser lab
+## Debug one endpoint on your local API
 
-Open **Intercept** with **Ctrl+4**, choose **Start browser lab** and open the copied URL in a browser on the same machine. Add two Orbit lamps, change the quantity to three in BloodSuite, then press **Ctrl+Enter**. A fresh cart will show €147. You can also cancel the request, change the pause rule or inspect the before and after versions in History.
+Start your development server on IPv4 loopback, open its OpenAPI file and select an operation in **API**. Press **Ctrl+4** for **Proxy**, enter the server port and choose **Start Proxy**. Open the copied listener URL in a test browser. You can now pause a real request, edit it and forward it to your separate local server or cancel it before delivery. The **Changes only** rule automatically passes reads.
 
-The [browser lab guide](docs/guides/browser-lab.md) covers the workflow and limits. It uses a dedicated example store on IPv4 loopback. The listener starts only on request. Existing browser sessions, proxy settings and system trust stay untouched.
+The [local HTTP Proxy guide](docs/guides/local-proxy.md) covers the test client, limits and failure cases. The session pins one path on `127.0.0.1` and accepts UTF-8 JSON. This is a reverse proxy for local development. System proxy settings, browser profiles and system trust stay untouched.
+
+![Proxy reviewing a JSON request to a local development server](docs/images/local-proxy.png)
+
+## Try a built-in example
+
+In **Proxy**, choose **Try example store**, then **Start browser lab**. In `--demo` the lab setup opens directly with **Ctrl+4**. Open the copied address in a browser on the same machine. Add two Orbit lamps, change the quantity to three in BloodSuite, then press **Ctrl+Enter**. A fresh cart will show €147.
+
+The [browser lab guide](docs/guides/browser-lab.md) covers the self-contained store. No separate server is needed for this example.
 
 ## Reuse a request
 
