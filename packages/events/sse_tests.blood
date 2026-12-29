@@ -1,0 +1,51 @@
+namespace events
+
+test "multiline SSE survives every split including BOM, CRLF and multibyte UTF-8" {
+    let input = std.bytes.Bytes.new()
+    input.push_bytes([239u8,187u8,191u8])
+    input.push_str("id: 27\r\n: keep alive\r\nretry: 1500\r\nevent: update\ndata: привет\rdata:  ☕\r\n\r\ndata\n\n")
+    for i in 0..input.len() + 1 {
+        let p = Sse.new()
+        let log = Log.new(.Sse)
+        p.feed(input.view_range(0, i), mut log)
+        p.feed(input.view_range(i, input.len()), mut log)
+        p.end(mut log)
+        let c = Log.freeze(move log)
+        assert c.items.len() == 2 && !c.incomplete && c.skipped == 0
+        assert c.items[0].name == "update" && c.items[0].data == "привет\n ☕"
+        assert c.items[0].id == "27" && c.items[0].retry_ms == .Some(1500)
+        assert c.items[1].name == "message" && c.items[1].id == "27" && c.items[1].data == ""
+    }
+}
+
+test "preserve only committed IDs and discard incomplete events on reconnect" {
+    let p = Sse.new()
+    let log = Log.new(.Sse)
+    p.feed("id: previous\nretry: 700\n\nid: lost\ndata: interrupted\n", mut log)
+    p.end(mut log)
+    assert log.incomplete && p.last_id == "previous" && p.retry_ms == .Some(700)
+    p.feed("retry: -4\nretry: 123x\nretry: 18446744073709551616\nid: nope", mut log)
+    p.feed([0u8], mut log)
+    p.feed("nope\ndata: resumed\n\nid:\nretry: 0\ndata: final\n\n", mut log)
+    let c = Log.freeze(move log)
+    assert c.items.len() == 2 && c.items[0].data == "resumed" && c.items[0].id == "previous"
+    assert c.items[0].retry_ms == .Some(700) && c.items[1].retry_ms == .Some(0)
+    assert c.items[1].id == ""
+}
+
+test "overlong lines, data, invalid bytes and interrupted tails never contaminate later events" {
+    let p = Sse.new()
+    let log = Log.new(.Sse)
+    p.feed("data: ", mut log)
+    p.feed(std.text.repeat("x", MAX_PAYLOAD + 20), mut log)
+    p.feed("data: tail\r", mut log)
+    p.feed("\n\r\ndata: ", mut log)
+    p.feed([255u8], mut log)
+    p.feed("\n\ndata: ", mut log)
+    p.feed(std.text.repeat("a", MAX_PAYLOAD), mut log)
+    p.feed("\ndata: b\n\n: ping\n\nevent: no-data\n\ndata: ok\n\ndata: incomplete", mut log)
+    p.end(mut log)
+    let c = Log.freeze(move log)
+    assert c.incomplete && c.skipped == 3 && c.items.len() == 1
+    assert c.items[0].data == "ok" && c.items[0].name == "message" && c.items[0].number == 4
+}

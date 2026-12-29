@@ -1,0 +1,25 @@
+namespace events
+
+test "preserve event numbers and chronological order after eviction" {
+    let log = Log.new(.Sse)
+    for i in 0..MAX_MESSAGES + 5 { log.push(Message { data: "row $i" }) }
+    log.skip()
+    log.push(Message { data: "last" })
+    assert log.len() == MAX_MESSAGES && log.evicted == 6 && log.skipped == 1
+    let frozen = Log.freeze(move log)
+    assert frozen.kind == .Sse && frozen.items[0].data == "row 6"
+    assert frozen.items[0].number == 7 && frozen.items[MAX_MESSAGES - 1].number == MAX_MESSAGES + 7
+}
+
+test "cap total retained text and skip oversized values without clipping" {
+    let log = Log.new(.WebSocket)
+    let payload = std.text.repeat("x", MAX_PAYLOAD)
+    for _ in 0..100 { log.push(Message { name: "text", data: payload.clone() }) }
+    let expected = MAX_BYTES / (MAX_PAYLOAD + 4)
+    assert log.len() == expected && log.bytes == (MAX_PAYLOAD + 4) * expected
+    log.push(Message { data: "x$payload" })
+    log.push(Message { data: "ok", id: std.text.repeat("i", MAX_LABEL + 1) })
+    assert log.skipped == 2 && log.len() == expected
+    let c = Log.freeze(move log)
+    assert c.items[0].data == payload && c.items[0].number == 101 - expected
+}

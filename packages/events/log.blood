@@ -1,0 +1,74 @@
+/// A connection keeps only the recent tail. The immutable snapshot uses a
+/// dense vector so HTTP records with no event traffic stay small.
+namespace events
+
+pub const MAX_MESSAGES: u64 = 2048
+pub const MAX_BYTES: u64 = 2 * 1024 * 1024
+pub const MAX_PAYLOAD: u64 = 65_536
+pub const MAX_LABEL: u64 = 512
+
+@derive(Copy, Eq)
+pub enum Kind { Plain, WebSocket, Sse }
+
+@derive(Copy, Eq)
+pub enum Direction { Sent, Received, Unknown }
+
+pub struct Message {
+    number: u64 = 0
+    direction: Direction = .Received
+    name: str = "message"
+    id: str = ""
+    retry_ms: Option<u64> = .None
+    time_s: f64 = -1.0
+    opcode: Option<u64> = .None
+    data: str
+    base64: bool = false
+}
+
+pub fn Message.size(m: Message) -> u64 { m.data.len + m.name.len + m.id.len }
+
+pub struct Capture {
+    kind: Kind = .Plain
+    items: Vec<Message> = []
+    evicted: u64 = 0
+    skipped: u64 = 0
+    incomplete: bool = false
+}
+
+pub struct Log {
+    kind: Kind
+    priv recent: std.VecDeque<Message> = std.VecDeque.new<Message>()
+    bytes: u64 = 0
+    evicted: u64 = 0
+    skipped: u64 = 0
+    incomplete: bool = false
+}
+
+pub fn Log.new(kind: Kind) -> Log { Log { kind } }
+pub fn Log.len(log: Log) -> u64 { log.recent.len() }
+
+pub fn Log.skip(mut log: Log) { log.skipped += 1 }
+
+/// Oversized messages are skipped whole. Never present a prefix as a
+/// complete JSON, Base64 or binary message.
+pub fn Log.push(mut log: Log, move item: Message) {
+    if item.data.len > MAX_PAYLOAD || item.id.len > MAX_LABEL || item.name.len > MAX_LABEL {
+        log.skip()
+        return
+    }
+    let size = item.size()
+    item.number = log.evicted + log.skipped + log.recent.len() + 1
+    while log.recent.len() >= MAX_MESSAGES || log.bytes + size > MAX_BYTES {
+        let .Some(old) = log.recent.pop_front() else { break }
+        log.bytes -= old.size()
+        log.evicted += 1
+    }
+    log.bytes += size
+    log.recent.push_back(move item)
+}
+
+pub fn Log.freeze(move log: Log) -> Capture {
+    let items = Vec.with_capacity<Message>(log.recent.len())
+    while log.recent.pop_front() is .Some(item) { items.push(move item) }
+    Capture { kind: log.kind, items: move items, evicted: log.evicted, skipped: log.skipped, incomplete: log.incomplete }
+}

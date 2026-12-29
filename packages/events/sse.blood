@@ -1,0 +1,119 @@
+/// Incremental text/event-stream reader for the archive and live event log.
+/// Never interpret an unterminated tail as a dispatched browser event.
+namespace events
+
+priv const MAX_LINE: u64 = MAX_PAYLOAD + 16
+
+pub struct Sse {
+    priv line: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv first: bool = true
+    priv after_cr: bool = false
+    priv overlong: bool = false
+    priv bad_event: bool = false
+    priv draft_id: Option<str> = .None
+    priv name: str = ""
+    priv data: str = ""
+    priv has_data: bool = false
+    last_id: str = ""
+    retry_ms: Option<u64> = .None
+}
+
+pub fn Sse.new() -> Sse { Sse {} }
+
+priv fn Sse.dispatch(mut p: Sse, mut log: Log) {
+    if p.bad_event {
+        log.skip()
+    } else {
+        if p.draft_id is .Some(id) { p.last_id = id.clone() }
+        if p.has_data {
+            let name = if p.name == "" { "message" } else { std.mem.replace(mut p.name, "") }
+            let data = std.mem.replace(mut p.data, "")
+            log.push(Message { name: move name, data: move data, id: p.last_id.clone(), retry_ms: p.retry_ms })
+        }
+    }
+    p.name = ""
+    p.data = ""
+    p.draft_id = .None
+    p.has_data = false
+    p.bad_event = false
+}
+
+priv fn interval(raw: [u8]) -> Option<u64> {
+    if raw.len == 0 { return .None }
+    for b in raw { if b < '0' || b > '9' { return .None } }
+    let at = 0u64
+    let n: Option<u64> = try std.bytes.parse_u64(raw, 10, mut at)
+    n
+}
+
+priv fn Sse.field(mut p: Sse, input: [u8], mut log: Log) {
+    let bom = p.first && input.len >= 3 && input[0] == 0xef && input[1] == 0xbb && input[2] == 0xbf
+    p.first = false
+    let raw = if bom { input[3..] } else { input }
+    if raw.len == 0 { p.dispatch(mut log); return }
+    if raw[0] == ':' || p.bad_event { return }
+    let sep = std.bytes.find_byte(raw, 0, raw.len, ':')
+    let name = raw[..sep]
+    let from = if sep == raw.len { sep } else { sep + 1 }
+    if from < raw.len && raw[from] == ' ' { from += 1 }
+    let value = raw[from..]
+    if std.bytes.eq(name, b"retry") {
+        if interval(value) is .Some(ms) { p.retry_ms = .Some(ms) }
+    } else if std.bytes.eq(name, b"id") {
+        if std.bytes.find_byte(value, 0, value.len, 0) != value.len { return }
+        if value.len > MAX_LABEL { p.bad_event = true; return }
+        let .Ok(text) = try std.bytes.to_str(value) else { p.bad_event = true; return }
+        p.draft_id = .Some(move text)
+    } else if std.bytes.eq(name, b"event") {
+        if value.len > MAX_LABEL { p.bad_event = true; return }
+        let .Ok(text) = try std.bytes.to_str(value) else { p.bad_event = true; return }
+        p.name = move text
+    } else if std.bytes.eq(name, b"data") {
+        if p.has_data { p.data.push("\n") }
+        if p.data.len + value.len > MAX_PAYLOAD { p.bad_event = true; return }
+        let .Ok(text) = try std.bytes.to_str(value) else { p.bad_event = true; return }
+        p.data.push(text)
+        p.has_data = true
+    }
+}
+
+pub fn Sse.feed(mut p: Sse, chunk: [u8], mut log: Log) {
+    let at = 0u64
+    while at < chunk.len {
+        if p.after_cr {
+            p.after_cr = false
+            if chunk[at] == 10 { at += 1; continue }
+        }
+        let end = std.bytes.find_byte2(chunk, at, chunk.len, 10, 13)
+        if !p.overlong {
+            if end - at > MAX_LINE - p.line.len() {
+                p.line.clear()
+                p.overlong = true
+            } else { p.line.push_bytes(chunk[at..end]) }
+        }
+        if end == chunk.len { break }
+        p.after_cr = chunk[end] == 13
+        if p.overlong {
+            p.bad_event = true
+            p.first = false
+            p.overlong = false
+        } else {
+            let line = std.mem.replace(mut p.line, std.bytes.Bytes.new())
+            p.field(line.view_of(), mut log)
+            line.clear()
+            p.line = move line
+        }
+        at = end + 1
+    }
+}
+
+/// Reuse the committed last-event ID and reconnect delay on the next stream.
+/// Never carry a split line, incomplete event or uncommitted ID across it.
+pub fn Sse.end(mut p: Sse, mut log: Log) {
+    if p.line.len() > 0 || p.overlong || p.has_data || p.bad_event || p.name != "" || p.draft_id is .Some(_) {
+        log.incomplete = true
+    }
+    let id = std.mem.replace(mut p.last_id, "")
+    let retry = p.retry_ms
+    p = Sse { last_id: move id, retry_ms: retry }
+}
