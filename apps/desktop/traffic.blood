@@ -1,0 +1,62 @@
+/// Browser traffic has its own bounded history. Switching between a lab and an
+/// imported archive swaps complete models, including filters, notes and cursor.
+namespace desktop
+
+const LAB_HISTORY_LIMIT: u64 = 1000
+
+fn State.show_lab(mut s: State, show: bool) {
+    if show != s.showing_lab {
+        std.mem.swap(mut s.archive, mut s.alternate)
+        s.showing_lab = show
+    }
+}
+
+fn State.save_exchange(mut s: State, move exchange: wire.Exchange, move original: str) {
+    let row = history.Row.from_record(move exchange)
+    row.original = move original
+    if s.archive.name == "" && !s.showing_lab { s.show_lab(true) }
+    if s.showing_lab { s.archive.record_lab(move row) }
+    else { s.alternate.record_lab(move row) }
+}
+
+fn Archive.record_lab(mut a: Archive, move row: history.Row) {
+    a.name = "Browser lab"
+    if a.rows.len() >= LAB_HISTORY_LIMIT {
+        let .Ok(_) = try a.rows.remove(0) else { return }
+        if a.selected is .Some(id) {
+            a.selected = if id == 0 { .None } else { .Some(id - 1) }
+        }
+        a.reveal = false
+    }
+    let id = a.rows.len()
+    let follow = a.selected is .None || (id > 0 && a.selected == .Some(id - 1))
+    a.rows.push(move row)
+    a.refresh()
+    if follow {
+        for pos in 0..a.ids.len() {
+            if a.ids[pos] == id { a.focus_row(pos); break }
+        }
+    }
+}
+
+fn State.lab_size(s: State) -> u64 {
+    if s.showing_lab { s.archive.rows.len() } else { s.alternate.rows.len() }
+}
+
+fn State.replace_file(mut s: State, move log: Archive) {
+    s.show_lab(false)
+    s.archive = move log
+}
+
+fn State.close_log(mut s: State) {
+    s.archive = Archive {}
+    if s.alternate.name != "" {
+        let other = !s.showing_lab
+        s.show_lab(other)
+        s.go(.History)
+    } else {
+        s.show_lab(false)
+        s.go(.Home)
+        s.back = .Home
+    }
+}

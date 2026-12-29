@@ -1,0 +1,184 @@
+namespace desktop
+
+@derive(Copy, Eq)
+enum LabPhase { Idle, Starting, Ready, Stopping }
+
+@derive(Copy, Eq)
+enum PauseRule { All, Changes, Off }
+
+enum LabAction {
+    Start
+    Stop
+    Poll
+    CopyAddress
+    Pause(PauseRule)
+    Method(str)
+    Target(str)
+    Body(str)
+    CopyRequest
+    Restore
+    Forward
+    Drop
+    ViewHistory
+}
+
+struct BrowserLab {
+    phase: LabPhase = .Idle
+    port: u16 = 0
+    rule: PauseRule = .All
+    ticket: u64 = 0
+    started: u64 = 0
+    remaining: u64 = 0
+    pending: store.Draft = store.Draft {}
+    edit: store.Draft = store.Draft {}
+    cart: store.Cart = store.Cart.new()
+    last: str = ""
+    summary: str = ""
+    problem: str = ""
+    handled: u64 = 0
+}
+
+fn BrowserLab.address(client: BrowserLab) -> str { "http://127.0.0.1:${client.port}/" }
+
+fn pauses(rule: PauseRule, method: str) -> bool {
+    rule == .All || (rule == .Changes && method != "GET")
+}
+
+fn request_text(d: store.Draft, port: u16) -> str {
+    let request = d.request(port)
+    let headers = wire.header_lines(request.headers, false, 4096)
+    "${d.method} ${d.target} HTTP/1.1\r\n$headers\r\n${d.body}"
+}
+
+fn BrowserLab.elapsed(client: BrowserLab, now: u64) -> u64 { now.saturating_sub(client.started) }
+
+fn BrowserLab.take(mut client: BrowserLab, id: u64, move draft: store.Draft, now: u64) {
+    client.ticket = id
+    client.started = now
+    client.remaining = lab.TIMEOUT_SECONDS
+    client.edit = draft.clone()
+    client.pending = move draft
+    client.problem = ""
+}
+
+fn BrowserLab.clear_pending(mut client: BrowserLab) {
+    client.ticket = 0
+    client.started = 0
+    client.remaining = 0
+    client.pending = store.Draft {}
+    client.edit = store.Draft {}
+}
+
+fn State.decide(mut s: State, channel: lab.Bridge, drop: bool, now: u64) {
+    if s.browser.ticket == 0 || s.browser.phase != .Ready { return }
+    let draft = if drop { s.browser.pending.clone() } else { s.browser.edit.clone() }
+    let issue = draft.issue()
+    if issue != "" { s.browser.problem = issue.clone(); return }
+    // Compute the response on a private cart and commit it only if the
+    // listener accepts this decision for the correct, still-active request.
+    let next = s.browser.cart
+    let response = if drop { store.reply(499, r#"{"error":"Cancelled in BloodSuite"}"#) } else { next.apply(draft) }
+    if !channel.respond(s.browser.ticket, response) {
+        s.browser.problem = "This request is no longer waiting."
+        s.browser.clear_pending()
+        return
+    }
+    s.browser.cart = next
+    s.browser.handled += 1
+    let changed = draft != s.browser.pending
+    let original = if changed { request_text(s.browser.pending, s.browser.port) } else { "" }
+    let method = draft.method
+    let path = draft.target
+    let status = response.status
+    s.browser.summary = "$method $path    ·    $status"
+    if response.body.content is .Some(text) { s.browser.last = std.json.format_pretty(text) ?? text.clone() }
+    let exchange = wire.Exchange {
+        request: draft.request(s.browser.port)
+        response: move response
+        duration_ms: s.browser.elapsed(now).to_f64() / 1_000_000.0
+    }
+    s.browser.clear_pending()
+    s.browser.problem = ""
+    s.save_exchange(move exchange, move original)
+}
+
+fn State.listen_events(mut s: State, channel: lab.Bridge, now: u64) {
+    loop {
+        match move channel.poll() {
+            .None => break
+            .Some(.Ready(port)) => {
+                if s.browser.phase == .Starting {
+                    s.browser.port = port
+                    s.browser.phase = .Ready
+                }
+            }
+            .Some(.Pending { id, draft }) => {
+                if s.browser.phase != .Ready { continue }
+                s.browser.take(id, move draft, now)
+                if !pauses(s.browser.rule, s.browser.pending.method) { s.decide(channel, false, now) }
+            }
+            .Some(.Expired(id)) => {
+                if s.browser.ticket == id {
+                    s.browser.clear_pending()
+                    s.browser.problem = "Request timed out. The cart was unchanged."
+                }
+            }
+            .Some(.Stopped { failed }) => {
+                s.browser.phase = .Idle
+                s.browser.port = 0
+                s.browser.clear_pending()
+                if failed { s.browser.problem = "The local listener stopped unexpectedly." }
+            }
+        }
+    }
+    if s.browser.ticket != 0 {
+        s.browser.remaining = lab.TIMEOUT_SECONDS.saturating_sub(s.browser.elapsed(now) / 1_000_000_000)
+    }
+}
+
+fn State.control_lab(mut s: State, move action: LabAction, channel: lab.Bridge, host: u64, mut cmds: ui.Cmds<Msg>)
+    needs { std.sys.Clock, ui.WindowHost } {
+    let now = std.sys.Clock.now()
+    if !(action is .Poll) { s.notice = "" }
+    match move action {
+        .Start => {
+            if s.browser.phase == .Idle && channel.start() {
+                let rule = s.browser.rule
+                s.browser = BrowserLab { phase: .Starting, rule }
+                cmds.after(std.time.millis(20), .Lab(.Poll))
+            } else if s.browser.phase == .Idle { s.browser.problem = "The local listener is unavailable." }
+        }
+        .Stop => {
+            if s.browser.phase == .Ready || s.browser.phase == .Starting {
+                channel.stop()
+                s.browser.clear_pending()
+                s.browser.phase = .Stopping
+            }
+        }
+        .Poll => {
+            s.listen_events(channel, now)
+            if s.browser.phase != .Idle { cmds.after(std.time.millis(65), .Lab(.Poll)) }
+        }
+        .Pause(rule) => s.browser.rule = rule
+        .CopyAddress => { if s.browser.port > 0 { s.notice = copy_status(host, s.browser.address()) } }
+        .Method(value) => { s.browser.edit.method = move value; s.browser.problem = "" }
+        .Target(value) => { s.browser.edit.target = move value; s.browser.problem = "" }
+        .Body(value) => { s.browser.edit.body = move value; s.browser.problem = "" }
+        .Restore => { s.browser.edit = s.browser.pending.clone(); s.browser.problem = "" }
+        .CopyRequest => s.notice = copy_status(host, request_text(s.browser.edit, s.browser.port))
+        .Forward => s.decide(channel, false, now)
+        .Drop => s.decide(channel, true, now)
+        .ViewHistory => { s.show_lab(true); s.go(.History) }
+    }
+}
+
+fn runtime(mut state: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64, jobs: Imports, bridge: lab.Bridge) -> ui.Cmds<Msg>
+    needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    match move msg {
+        .Lab(action) => {
+            state.control_lab(move action, bridge, host, mut cmds)
+            move cmds
+        }
+        other => update_imports(mut state, move other, move cmds, host, jobs)
+    }
+}

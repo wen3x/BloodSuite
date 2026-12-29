@@ -17,7 +17,8 @@ priv fn filter_button(mut v: ui.View<Msg>, p: Palette, active: history.Filter, i
     button(mut v, name, name, p, if active == item { .Active } else { .Muted }, .Filter(item))
 }
 
-priv fn toolbar(a: Archive, mut v: ui.View<Msg>, p: Palette) {
+priv fn toolbar(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let a = s.archive
     v.row("tools", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
         field(mut v, "query", "Filter history   Ctrl F", a.query, p, |move text| { Msg.Query(move text) })
         v.on_key(.Enter, ui.Mods {}, .LeaveField)
@@ -28,6 +29,9 @@ priv fn toolbar(a: Archive, mut v: ui.View<Msg>, p: Palette) {
         filter_button(mut v, p, a.filter, .ServerError, "5xx")
         filter_button(mut v, p, a.filter, .Failed, "Failed")
         filter_button(mut v, p, a.filter, .Marked, "Marked")
+        if s.alternate.name != "" {
+            button(mut v, "switch", if s.showing_lab { "File log" } else { "Lab log" }, p, .Normal, .SwitchLog)
+        }
         button(mut v, "open", "Open HAR", p, .Normal, .Go(.Open))
     }
 }
@@ -101,6 +105,15 @@ priv fn inspector(mut v: ui.View<Msg>, p: Palette, a: Archive, side: history.Sid
             button(mut v, "copy", "Copy", p, .Normal, .Copy(side))
         }
         rule(mut v, "divider", p)
+        if request && a.selected is .Some(id) && a.rows[id].original != "" {
+            v.row("edited", ui.Box { align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                let before = mode == .Original
+                label(mut v, "tag", if before { "As received" } else { "Edited before forwarding" }, p.amber, 12.0, ui.FACE_MEDIUM)
+                v.space()
+                let target = if before { history.ViewMode.Raw } else { history.ViewMode.Original }
+                button(mut v, "toggle", if before { "Show edit" } else { "Show original" }, p, .Plain, .Mode { side, mode: target })
+            }
+        }
         let text = if request { a.request_text } else { a.response_text }
         let lines = std.text.lines(text)
         let line_num = v.style(type_style(p.dim, 12.0, ui.FACE_MONO))
@@ -136,7 +149,7 @@ fn history_view(s: State, mut v: ui.View<Msg>, p: Palette) {
     let first = a.start(size)
     let end = if first + size < total { first + size } else { total }
     v.col("history", ui.Box { h: .Fill }) { mut v =>
-        toolbar(a, mut v, p)
+        toolbar(s, mut v, p)
         rule(mut v, "topRule", p)
         table_head(mut v, p, a.order)
         rule(mut v, "headRule", p)

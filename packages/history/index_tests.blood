@@ -70,3 +70,12 @@ test "previewing a large header or body stops at the byte limit" {
         assert text.ends_with("…") && text.len <= PREVIEW_BYTES + 3
     }
 }
+
+test "the recorded original is an independent request projection" {
+    let rows = prepare([example(201, 2.0)])
+    rows[0].original = "POST /api/v1/cart/items HTTP/1.1\r\n\r\n{}"
+    let raw = preview(rows[0], .Request, .Raw, false)
+    assert raw.starts_with("GET /catalog") && !raw.contains("cart")
+    assert preview(rows[0], .Request, .Original, false) == rows[0].original
+    assert !preview(rows[0], .Response, .Original, false).contains("cart")
+}

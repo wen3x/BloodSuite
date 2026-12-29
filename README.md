@@ -8,6 +8,12 @@ A native Linux workspace for inspecting HTTP exchanges and debugging your own ap
 
 ![BloodSuite showing a synthetic local store exchange](docs/images/history.png)
 
+## Try a live request
+
+Open **Intercept** with **Ctrl+4**, choose **Start browser lab** and open the copied URL in a browser on the same machine. Add two Orbit lamps, change the quantity to three in BloodSuite, then press **Ctrl+Enter**. A fresh cart will show €147. You can also cancel the request, change the pause rule or inspect the before and after versions in History.
+
+The [browser lab guide](docs/guides/browser-lab.md) covers the workflow and limits. It uses a dedicated example store on IPv4 loopback. The listener starts only on request. Existing browser sessions, proxy settings and system trust stay untouched.
+
 ## Try the workspace
 
 After building, run `build/bloodsuite --demo` for a synthetic Store API session or `build/bloodsuite path/to/archive.har` to open a local HAR 1.2 log. Use **Ctrl+O** to browse folders or enter a path, **Ctrl+K** for commands, **Ctrl+,** for settings and **Ctrl+Q** to quit.
@@ -16,7 +22,7 @@ Filter and sort the history, mark a record or add a temporary note, then switch 
 
 Drag the divider between Request and Response to adjust the inspector. Theme and divider changes persist in `$XDG_CONFIG_HOME/bloodsuite/preferences.db` or `~/.config/bloodsuite/preferences.db`. The app creates this database only after you change a preference.
 
-The current workspace works offline. Imports are limited to 64 MiB, 100,000 entries and 500,000 headers. Raw views reconstruct the recorded fields, they are not byte-exact network captures. Common sensitive headers and URL parameters are hidden by default. **Bodies, paths and custom headers may still contain secrets.** Inspect the preview before copying it. Do not share real logs in issues.
+File inspection and the decoder work offline. Imports are limited to 64 MiB, 100,000 entries and 500,000 headers. Raw views reconstruct the recorded fields, they are not byte-exact network captures. Common sensitive headers and URL parameters are hidden by default. **Bodies, paths and custom headers may still contain secrets.** Inspect the preview before copying it. Do not share real logs in issues.
 
 ## Validate a local archive
 

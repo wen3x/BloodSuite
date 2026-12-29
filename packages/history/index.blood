@@ -17,6 +17,7 @@ pub struct Row {
     record: wire.Exchange
     route: wire.Route
     search: str
+    original: str = ""
     marked: bool = false
     note: str = ""
 }

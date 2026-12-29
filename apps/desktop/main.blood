@@ -1,10 +1,12 @@
 namespace desktop
 
 @derive(Copy, Eq)
-enum Page { Home, History, Open, Decoder, Commands, Settings }
+enum Page { Home, History, Open, Decoder, Commands, Settings, Intercept }
 
 enum Msg {
     Go(Page)
+    Lab(LabAction)
+    SwitchLog
     Close
     Back
     Theme
@@ -51,6 +53,9 @@ struct State {
     split: u64 = 50
     drag_start: u64 = 50
     archive: Archive = Archive {}
+    alternate: Archive = Archive {}
+    showing_lab: bool = false
+    browser: BrowserLab = BrowserLab {}
     path: str = ""
     ticket: u64 = 0
     loading: bool = false
@@ -65,7 +70,7 @@ struct State {
 }
 
 fn State.go(mut s: State, page: Page) {
-    if s.page == .History || s.page == .Home || s.page == .Decoder { s.back = s.page }
+    if s.page == .History || s.page == .Home || s.page == .Decoder || s.page == .Intercept { s.back = s.page }
     s.page = page
     s.loading = false
     s.error = ""
@@ -80,7 +85,7 @@ fn State.open(mut s: State) needs { std.sys.Fs } {
 fn State.finish_import(mut s: State, move result: Result<Archive, str>) {
     match move result {
         .Ok(a) => {
-            s.archive = move a
+            s.replace_file(move a)
             s.go(.History)
             s.path = ""
         }
@@ -131,14 +136,12 @@ fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui
         .Split { percent, phase } => s.resize(percent, phase)
         .ResetSplit => { s.split = 50; s.remember() }
         .Example => {
-            s.archive = example_archive()
+            s.replace_file(example_archive())
             s.go(.History)
         }
-        .Clear => {
-            s.archive = Archive {}
-            s.go(.Home)
-            s.back = .Home
-        }
+        .Clear => s.close_log()
+        .Lab(_) => ()
+        .SwitchLog => { let other = !s.showing_lab; s.show_lab(other) }
         .Path(text) => { s.path = move text; s.error = "" }
         .HomeFolder => { let home = s.home.clone(); s.browse(home) }
         .WorkingFolder => s.browse(".")
@@ -208,7 +211,7 @@ pub fn main() -> u8 {
             s.notice = "Preferences unavailable"
         }
         if std.sys.Env.arg(0) is .Some(arg) {
-            if arg == "--demo" { s.archive = example_archive(); s.page = .History }
+            if arg == "--demo" { s.replace_file(example_archive()); s.page = .History }
             else if !arg.starts_with("--") { s.path = arg.clone(); s.open() }
         }
         let sh = ui.Window.open(1230.0, 812.0, "BloodSuite", .Dark, .Standard { min_w_pt: 820.0, min_h_pt: 560.0 })
@@ -218,18 +221,25 @@ pub fn main() -> u8 {
         let id = sh.host_handle()
         let jobs = Imports.new()
         defer Imports.release(move jobs)
+        let bridge = lab.Bridge.new()
+        defer lab.Bridge.release(move bridge)
         provide { std.tasks.PoolTasks } {
             scope {
                 let reader = fork {
                     provide { std.sys.SystemFs } { jobs.run() }
                 }
+                let listener = fork {
+                    provide { std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live } { bridge.run() }
+                }
                 sh.run_with(mut scene, mut s, 16, draw, |mut state, move msg, move cmds| {
                     provide { std.sys.SystemFs, std.sys.Clock.Live, ui.WindowHost } {
-                        update_imports(mut state, move msg, move cmds, id, jobs)
+                        runtime(mut state, move msg, move cmds, id, jobs, bridge)
                     }
                 })
                 jobs.stop()
+                bridge.shutdown()
                 std.tasks.Task.join_ok(move reader)
+                std.tasks.Task.join_ok(move listener)
             }
         }
         0

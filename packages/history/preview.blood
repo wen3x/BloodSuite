@@ -5,7 +5,7 @@ namespace history
 pub enum Side { Request, Response }
 
 @derive(Copy, Eq)
-pub enum ViewMode { Pretty, Raw, Hex, Headers }
+pub enum ViewMode { Pretty, Raw, Hex, Headers, Original }
 
 pub const PREVIEW_BYTES: u64 = 32_768
 
@@ -62,6 +62,7 @@ priv fn target(row: Row, reveal: bool) -> str {
 }
 
 pub fn preview(row: Row, side: Side, mode: ViewMode, reveal: bool) -> str {
+    if mode == .Original && side == .Request { return clip(row.original, PREVIEW_BYTES) }
     if mode == .Pretty || mode == .Hex {
         if side == .Request { return render_body(row.record.request.body, mode) }
         return render_body(row.record.response.body, mode)

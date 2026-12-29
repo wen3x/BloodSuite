@@ -1,0 +1,163 @@
+namespace desktop
+
+priv fn intro_step(mut v: ui.View<Msg>, p: Palette, index: str, title: str, help: str) {
+    v.row(index, ui.Box { align: .Center, gap: 18.0 }) { mut v =>
+        let style = v.style(ui.Style { bg: .Some(p.tint), radius: 8.0 })
+        v.col("badge", ui.Box { w: .Fixed(42.0), h: .Fixed(42.0), align: .Center, justify: .Center, style }) { mut v =>
+            label(mut v, "number", index, p.accent, 14.0, ui.FACE_MONO)
+        }
+        v.col("info", ui.Box { gap: 3.0 }) { mut v =>
+            label(mut v, "title", title, p.text, 15.0, ui.FACE_SEMIBOLD)
+            label(mut v, "help", help, p.dim, 13.0, ui.FACE_REGULAR)
+        }
+    }
+}
+
+priv fn lab_intro(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let compact = v.height() < 660.0
+    v.col("intro", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed(560.0), gap: if compact { 13.0 } else { 22.0 } }) { mut v =>
+            label(mut v, "tag", "INTERCEPT   /   BROWSER LAB", p.accent, 12.0, ui.FACE_MONO)
+            label(mut v, "title", "Pause a browser request", p.text, 30.0, ui.FACE_BOLD)
+            intro_step(mut v, p, "01", "Open the local store", "Start the lab and paste its address into your browser.")
+            intro_step(mut v, p, "02", "Add two lamps to the cart", "The store waits here while you inspect the request.")
+            intro_step(mut v, p, "03", "Edit, forward or cancel", "Change quantity to 3 and forward to see €147 in the browser.")
+            rule(mut v, "line", p)
+            v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                button(mut v, "start", "Start browser lab", p, .Primary, .Lab(.Start))
+                if s.lab_size() > 0 { button(mut v, "history", "Lab history", p, .Normal, .Lab(.ViewHistory)) }
+            }
+            if s.browser.problem != "" {
+                label(mut v, "problem", s.browser.problem, p.accent, 13.0, ui.FACE_MEDIUM)
+            } else {
+                label(mut v, "privacy", "Only the example store on 127.0.0.1 is connected. Use test data.", p.dim, 13.0, ui.FACE_REGULAR)
+            }
+        }
+    }
+}
+
+priv fn lab_bar(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let b = s.browser
+    v.row("listener", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(18.0, 10.0) }) { mut v =>
+        v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: v.style(ui.Style { bg: .Some(p.green), radius: 4.0 }) })
+        label(mut v, "name", "Browser lab", p.text, 15.0, ui.FACE_SEMIBOLD)
+        label(mut v, "address", b.address(), p.dim, 13.0, ui.FACE_MONO)
+        button(mut v, "copy", "Copy URL", p, .Normal, .Lab(.CopyAddress))
+        v.space()
+        if s.lab_size() > 0 {
+            button(mut v, "history", "History   ${s.lab_size()}", p, .Plain, .Lab(.ViewHistory))
+        }
+        button(mut v, "stop", "Stop lab", p, .Normal, .Lab(.Stop))
+    }
+    rule(mut v, "line1", p)
+    v.row("rules", ui.Box { gap: 7.0, align: .Center, pad: ui.Insets.xy(18.0, 8.0), style: surface(mut v, p.surface) }) { mut v =>
+        label(mut v, "name", "Pause", p.dim, 13.0, ui.FACE_MEDIUM)
+        for mode in [PauseRule.All, PauseRule.Changes, PauseRule.Off] {
+            let name = match mode { .All => "All requests", .Changes => "Changes only", .Off => "Off" }
+            button(mut v, name, name, p, if mode == b.rule { .Active } else { .Muted }, .Lab(.Pause(mode)))
+        }
+        v.space()
+        let status = if b.ticket == 0 { "${b.handled} handled" } else { "Paused    ${b.remaining} s left" }
+        label(mut v, "status", status, if b.ticket == 0 { p.dim } else { p.amber }, 13.0, ui.FACE_MONO)
+    }
+    rule(mut v, "line2", p)
+}
+
+fn code_block(mut v: ui.View<Msg>, key: str, text: str, p: Palette) {
+    let lines = std.text.lines(text)
+    let style = v.style(type_style(p.text, 13.0, ui.FACE_MONO))
+    v.scroll(key, ui.Box { h: .Fill, style: surface(mut v, p.base), gap: 5.0, pad: ui.Insets.all(15.0) }) { mut v =>
+        let limit = if lines.len() > 256 { 256u64 } else { lines.len() }
+        for i in 0..limit {
+            v.row_ix(i, ui.Box { gap: 10.0 }) { mut v =>
+                v.text_box("line", history.clip(lines[i], 1024), .Fill, .Hug, style)
+            }
+        }
+    }
+}
+
+priv fn edit_paused(b: BrowserLab, mut v: ui.View<Msg>, p: Palette) {
+    let changed = b.pending != b.edit
+    let invalid = b.edit.issue()
+    v.row("header", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        label(mut v, "title", "Paused request", p.text, 19.0, ui.FACE_SEMIBOLD)
+        if changed { label(mut v, "changed", "Edited", p.amber, 12.0, ui.FACE_MEDIUM) }
+        v.space()
+        if changed { button(mut v, "reset", "Reset", p, .Muted, .Lab(.Restore)) }
+        button(mut v, "copy", "Copy", p, .Normal, .Lab(.CopyRequest))
+    }
+    v.row("method", ui.Box { gap: 3.0 }) { mut v =>
+        for method in ["GET", "POST", "PATCH", "DELETE"] {
+            button(mut v, method, method, p, if b.edit.method == method { .Active } else { .Muted }, .Lab(.Method(method.clone())))
+        }
+    }
+    field(mut v, "target", "Store API path", b.edit.target, p, |move text| { Msg.Lab(.Target(move text)) })
+    label(mut v, "bodyLabel", "JSON body", p.dim, 13.0, ui.FACE_MEDIUM)
+    field(mut v, "body", "No body", b.edit.body, p, |move text| { Msg.Lab(.Body(move text)) })
+    if invalid != "" { label(mut v, "invalid", invalid, p.amber, 12.0, ui.FACE_MEDIUM) }
+    else if b.problem != "" { label(mut v, "problem", b.problem, p.accent, 12.0, ui.FACE_MEDIUM) }
+    else {
+        label(mut v, "bytes", "${b.edit.body.len} bytes    /    Body length updates automatically", p.dim, 12.0, ui.FACE_REGULAR)
+    }
+    v.space()
+    v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        if invalid == "" {
+            button(mut v, "forward", "Forward   Ctrl Enter", p, .Primary, .Lab(.Forward))
+        }
+        button(mut v, "drop", "Cancel request", p, .Normal, .Lab(.Drop))
+    }
+}
+
+priv fn lab_waiting(b: BrowserLab, mut v: ui.View<Msg>, p: Palette) {
+    let title = if b.rule == .Off { "Requests pass through" } else { "Waiting for a request" }
+    label(mut v, "title", title, p.text, 22.0, ui.FACE_SEMIBOLD)
+    label(mut v, "tip1", "Open the lab URL in your browser.", p.dim, 14.0, ui.FACE_REGULAR)
+    label(mut v, "tip2", "Choose Add to cart on the store page.", p.dim, 14.0, ui.FACE_REGULAR)
+    if b.problem != "" { label(mut v, "problem", b.problem, p.amber, 13.0, ui.FACE_MEDIUM) }
+    button(mut v, "copy", "Copy store URL", p, .Primary, .Lab(.CopyAddress))
+    v.space()
+    let info = match b.rule {
+        .All => "Every store API request pauses here."
+        .Changes => "GET requests pass through automatically."
+        .Off => "History still records each store request."
+    }
+    label(mut v, "ruleHelp", info, p.dim, 13.0, ui.FACE_MEDIUM)
+}
+
+fn intercept(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let b = s.browser
+    if b.phase == .Idle { lab_intro(s, mut v, p); return }
+    if b.phase != .Ready {
+        let title = if b.phase == .Starting { "Opening local store…" } else { "Stopping local store…" }
+        v.col("status", ui.Box { align: .Center, justify: .Center, h: .Fill }) { mut v =>
+            label(mut v, "message", title, p.dim, 15.0, ui.FACE_MEDIUM)
+        }
+        return
+    }
+    let paused = b.ticket != 0
+    if paused { v.key(.Enter, ui.Mods { cmd: true }, .Lab(.Forward)) }
+    let width = v.width()
+    let compact = v.height() < 675.0
+    v.col("lab", ui.Box { h: .Fill }) { mut v =>
+        lab_bar(s, mut v, p)
+        v.row("content", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.all(14.0) }) { mut v =>
+            let card = v.style(ui.Style { bg: .Some(p.surface), radius: 10.0, border_w: 1.0, border: .Some(p.line) })
+            let gap = if compact { 8.0 } else { 15.0 }
+            let pad = ui.Insets.all(if compact { 14.0 } else { 20.0 })
+            v.col("editor", ui.Box { w: .Fixed((width - 42.0) / 2.0), h: .Fill, gap, pad, style: card }) { mut v =>
+                if paused { edit_paused(b, mut v, p) } else { lab_waiting(b, mut v, p) }
+            }
+            v.col("inspector", ui.Box { w: .Fill, h: .Fill, gap, pad, style: card }) { mut v =>
+                let title = if paused { "Original request" } else { "Last response" }
+                label(mut v, "title", title, p.text, 16.0, ui.FACE_SEMIBOLD)
+                if paused { code_block(mut v, "before", request_text(b.pending, b.port), p) }
+                else if b.last != "" {
+                    label(mut v, "summary", history.clip(b.summary, 44), p.green, 13.0, ui.FACE_MONO)
+                    code_block(mut v, "after", b.last, p)
+                } else {
+                    label(mut v, "hint", "Forward a request to see the response.", p.dim, 13.0, ui.FACE_REGULAR)
+                }
+            }
+        }
+    }
+}

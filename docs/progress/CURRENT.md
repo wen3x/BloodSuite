@@ -11,4 +11,8 @@ M1 and M2 overlap in the first working workspace. File paths and `--demo` open t
 
 A single Blood worker imports local files selected through Ctrl+O. It stages the history privately and publishes it only after the full document validates. Progress and cooperative cancellation are checked every 128 records. A file read and the initial JSON document scan can still run to completion after cancellation. A generation check prevents that work from replacing a newer session. CLI imports remain synchronous for deterministic headless operation.
 
-X11 smoke testing included opening a 100,000-entry synthetic file, cancelling, immediately importing a different file and successfully opening the original large file afterwards. There is no live transport in this build.
+X11 smoke testing included opening a 100,000-entry synthetic file, cancelling, immediately importing a different file and successfully opening the original large file afterwards.
+
+M3 now has an opt-in HTTP/1.1 listener for the [local browser lab](../guides/browser-lab.md). A clean headless Chromium session opened the page served by the X11 app. We edited an Orbit order from two to three units and copied the modified raw request. Ctrl+Enter returned 201 with €147 in the browser. Cancelling Zenith returned 499 and the cart stayed at €147. In Changes only mode a GET completed automatically. Off mode let a POST through, producing €239. The original quantity of two remained available in History. Restarting bound a new port with an empty cart. Quitting with an outstanding request exited cleanly.
+
+The lab is limited to one waiting request and a local store. It records reconstructed HTTP fields. It does not configure a general browser proxy. Remaining work includes the manual client, protocol views and durable project sessions.

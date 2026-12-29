@@ -1,0 +1,78 @@
+namespace desktop
+
+priv fn local_exchange(quantity: str) -> wire.Exchange {
+    let c = store.Cart.new()
+    let d = store.Draft { body: "{\"productId\":18,\"quantity\":$quantity}" }
+    wire.Exchange { request: d.request(18080), response: c.apply(d) }
+}
+
+test "browser lab policies stop only the intended methods" {
+    assert pauses(.All, "GET")
+    assert !pauses(.Changes, "GET")
+    assert pauses(.Changes, "POST") && pauses(.Changes, "PATCH") && pauses(.Changes, "DELETE")
+    assert !pauses(.Off, "POST")
+}
+
+test "lab traffic and imports retain separate selections, filters, notes and originals" {
+    let s = State { archive: example_archive() }
+    s.archive.mark()
+    s.archive.query = "cart"
+    s.archive.refresh()
+    s.archive.rows[2].note = "Keep this"
+    let original = request_text(store.Draft {}, 18080)
+    s.save_exchange(local_exchange("3"), original.clone())
+    assert s.lab_size() == 1 && !s.showing_lab && s.archive.selected == .Some(2)
+    s.show_lab(true)
+    assert s.archive.selected == .Some(0) && s.archive.request_text.contains("\"quantity\":3")
+    s.archive.mode(.Request, .Original)
+    assert s.archive.request_text == original
+    s.save_exchange(local_exchange("1"), "")
+    assert s.archive.selected == .Some(1) && s.archive.request_mode == .Raw
+    s.close_log()
+    assert s.lab_size() == 0 && !s.showing_lab && s.archive.selected == .Some(2)
+    assert s.archive.query == "cart" && s.archive.rows[2].marked && s.archive.rows[2].note == "Keep this"
+}
+
+test "a rejected hand-off cannot mutate the cart or create a history record" {
+    let s = State {}
+    let b = lab.Bridge.new()
+    defer lab.Bridge.release(move b)
+    s.browser.phase = .Ready
+    s.browser.take(4, store.Draft {}, 50)
+    s.browser.edit.target = "invalid"
+    s.decide(b, false, 150)
+    assert s.browser.ticket == 4 && s.browser.problem != ""
+    s.browser.edit = store.Draft {}
+    s.decide(b, false, 500)
+    assert s.browser.ticket == 0 && s.browser.problem != ""
+    assert s.browser.cart == store.Cart.new() && s.lab_size() == 0
+}
+
+test "a paused editor fits the minimum supported window" {
+    let scene = ui.Scene.open<Msg>(512, 820.0, 560.0)
+    let shell = ui.Window.headless(.Dark)
+    let s = State { page: .Intercept }
+    s.browser.phase = .Ready
+    s.browser.port = 12345
+    s.browser.take(4, store.Draft {}, 1)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let editor = ui.key("workspace").child("lab").child("content").child("editor")
+    let .Some(body) = scene.rect_of(editor.child("body")) else { assert false; return }
+    let .Some(actions) = scene.rect_of(editor.child("actions")) else { assert false; return }
+    assert body.w > 300.0 && body.y + body.h <= actions.y
+    assert actions.y + actions.h <= 530.0
+}
+
+test "the lab history limit evicts the oldest row and keeps the selected record" {
+    let a = Archive {}
+    for _ in 0..LAB_HISTORY_LIMIT {
+        a.rows.push(history.Row.from_record(local_exchange("1")))
+    }
+    a.rows[7].note = "Persist"
+    a.refresh()
+    a.focus_row(7)
+    a.record_lab(history.Row.from_record(local_exchange("2")))
+    assert a.rows.len() == LAB_HISTORY_LIMIT
+    assert a.selected == .Some(6) && a.rows[6].note == "Persist"
+    assert a.ids.len() == a.rows.len()
+}

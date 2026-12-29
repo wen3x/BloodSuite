@@ -28,6 +28,7 @@ fn Archive.from_log(move name: str, move records: Vec<wire.Exchange>) -> Archive
 fn Archive.inspect(mut a: Archive, id: u64) {
     if id >= a.rows.len() { return }
     if a.selected != .Some(id) { a.reveal = false }
+    if a.request_mode == .Original && a.rows[id].original == "" { a.request_mode = .Raw }
     a.selected = .Some(id)
     a.request_text = history.preview(a.rows[id], .Request, a.request_mode, a.reveal)
     a.response_text = history.preview(a.rows[id], .Response, a.response_mode, a.reveal)
