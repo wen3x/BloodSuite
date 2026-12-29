@@ -44,7 +44,7 @@ fn cli() -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.S
     let .Some(command) = std.sys.Env.arg(0) else { return .None }
     if command == "--version" { return .Some(print_status("BloodSuite $VERSION\n")) }
     if command == "--help" || command == "-h" {
-        return .Some(print_status("BloodSuite $VERSION\n  bloodsuite [--demo | FILE.har]\n  bloodsuite --check-har FILE.har [FILTER]\n  bloodsuite --check-api FILE.yaml [FILTER]\n  bloodsuite --version\n"))
+        return .Some(print_status("BloodSuite $VERSION\n  bloodsuite [--demo | FILE.har | API.yaml | API.json]\n  bloodsuite --check-har FILE.har [FILTER]\n  bloodsuite --check-api FILE.yaml [FILTER]\n  bloodsuite --version\n"))
     }
     if command != "--check-har" && command != "--check-api" { return .None }
     let .Some(path) = std.sys.Env.arg(1) else {

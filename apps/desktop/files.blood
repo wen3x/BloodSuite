@@ -16,7 +16,7 @@ fn Folder.list(mut f: Folder, path: str) -> bool needs { std.sys.Fs } {
     let items: Vec<std.sys.DirEntry> = []
     for entry in entries {
         if entry.name == "." || entry.name == ".." || (!f.hidden && entry.name.starts_with(".")) { continue }
-        if entry.kind == .Dir || (entry.kind == .File && std.text.lower(entry.name).ends_with(".har")) {
+        if entry.kind == .Dir || (entry.kind == .File && (std.text.lower(entry.name).ends_with(".har") || api_path(entry.name))) {
             items.push(entry.clone())
         }
     }
@@ -33,6 +33,7 @@ fn Folder.list(mut f: Folder, path: str) -> bool needs { std.sys.Fs } {
 fn State.browse(mut s: State, path: str) needs { std.sys.Fs } {
     if s.folder.list(path) {
         s.path = ""
+        s.replace_input = ""
         s.error = ""
     } else {
         s.error = "Unable to list this directory. Enter a readable path."
@@ -48,6 +49,12 @@ fn State.accept_path(mut s: State) needs { std.sys.Fs } {
     if (try std.sys.Fs.stat(path)) is .Ok(info) && info.kind == .Dir {
         s.browse(path)
     } else {
+        if api_path(path) && s.contract.changed() != 0 && s.replace_input != path {
+            s.replace_input = path.clone()
+            s.error = "Opening this API will discard edited drafts. Choose Replace API to continue."
+            return
+        }
+        s.replace_input = ""
         s.ticket += 1
         s.processed = 0
         s.loading = true
@@ -63,6 +70,7 @@ fn State.pick(mut s: State, index: u64) needs { std.sys.Fs } {
         s.browse(path)
     } else {
         s.path = move path
+        s.replace_input = ""
         s.error = ""
     }
 }
@@ -71,7 +79,7 @@ fn files(s: State, mut v: ui.View<Msg>, p: Palette) {
     if s.loading {
         v.col("progress", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 16.0 }) { mut v =>
             let file = std.path.file_name(s.path) ?? "HAR"
-            let status = if s.processed == 0 { "Reading archive…" } else { "${s.processed} requests indexed" }
+            let status = if api_path(s.path) { "Reading OpenAPI operations…" } else if s.processed == 0 { "Reading archive…" } else { "${s.processed} requests indexed" }
             label(mut v, "file", history.clip(file, 54), p.text, 18.0, ui.FACE_SEMIBOLD)
             label(mut v, "status", status, p.dim, 14.0, ui.FACE_MONO)
             button(mut v, "cancel", "Cancel import", p, .Normal, .CancelImport)
@@ -92,7 +100,7 @@ fn files(s: State, mut v: ui.View<Msg>, p: Palette) {
     let list_style = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(p.line), radius: 8.0 })
     v.scroll("items", ui.Box { h: .Fill, style: list_style, pad: ui.Insets.all(6.0) }) { mut v =>
         if end == 0 {
-            label(mut v, "empty", "No folders or HAR files here.", p.dim, 13.0, ui.FACE_REGULAR)
+            label(mut v, "empty", "No folders, HAR or OpenAPI files here.", p.dim, 13.0, ui.FACE_REGULAR)
         }
         for i in start..end {
             let item = f.items[i]
@@ -104,7 +112,7 @@ fn files(s: State, mut v: ui.View<Msg>, p: Palette) {
             })
             v.row_ix(i, ui.Box { h: .Fixed(32.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: st }) { mut v =>
                 let ink = if directory { p.blue } else { p.green }
-                v.text_box("type", if directory { "DIR" } else { "HAR" }, .Fixed(50.0), .Hug, v.style(type_style(ink, 11.0, ui.FACE_MONO)))
+                v.text_box("type", if directory { "DIR" } else if api_path(item.name) { "API" } else { "HAR" }, .Fixed(50.0), .Hug, v.style(type_style(ink, 11.0, ui.FACE_MONO)))
                 label(mut v, "name", history.clip(item.name, 58), p.text, 13.0, ui.FACE_MEDIUM)
             }
             v.on_click(.Pick(i))
@@ -121,8 +129,9 @@ fn files(s: State, mut v: ui.View<Msg>, p: Palette) {
     v.on_key(.Enter, ui.Mods {}, .Open)
     if s.error != "" { label(mut v, "error", s.error, p.accent, 13.0, ui.FACE_MEDIUM) }
     v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-        label(mut v, "limit", "HAR 1.2    /    Up to 64 MiB", p.dim, 12.0, ui.FACE_MEDIUM)
+        label(mut v, "limit", "HAR · 64 MiB      OpenAPI · YAML or JSON · 8 MiB", p.dim, 12.0, ui.FACE_MEDIUM)
         v.space()
-        button(mut v, "import", "Open archive", p, .Primary, .Open)
+        let caption = if s.replace_input != "" { "Replace API" } else if api_path(s.path) { "Open API" } else { "Open" }
+        button(mut v, "import", caption, p, .Primary, .Open)
     }
 }

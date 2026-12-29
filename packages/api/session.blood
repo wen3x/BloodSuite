@@ -38,6 +38,8 @@ pub struct Session {
     response_preview: str = ""
 }
 
+pub fn Session.empty() -> Session { Session {} }
+
 pub fn Session.open(move name: str, move spec: openapi.Spec) -> Session {
     let ids = spec.select("")
     let s = Session { name: move name, ids: move ids, spec: .Some(move spec) }

@@ -1,13 +1,14 @@
 namespace desktop
 
 @derive(Copy, Eq)
-enum Page { Home, History, Open, Decoder, Commands, Settings, Intercept, Repeater, Streams }
+enum Page { Home, History, Open, Decoder, Commands, Settings, Intercept, Repeater, Streams, Api }
 
 enum Msg {
     Go(Page)
     Lab(LabAction)
     Repeat(RepeatAction)
     Feed(FeedAction)
+    Api(ApiAction)
     FeedExample
     FeedSwitch
     SwitchLog
@@ -67,6 +68,10 @@ struct State {
     repeat_frames: bool = false
     confirm_tab: Option<u64> = .None
     repeat_mode: history.ViewMode = .Pretty
+    contract: api.Session = api.Session.empty()
+    replace_input: str = ""
+    confirm_copy: Option<u64> = .None
+    confirm_close: bool = false
     path: str = ""
     ticket: u64 = 0
     loading: bool = false
@@ -82,7 +87,10 @@ struct State {
 
 fn State.go(mut s: State, page: Page) {
     if page == .Streams { s.archive.open_feed(s.page == .History) }
-    if s.page is .History | .Home | .Decoder | .Intercept | .Repeater | .Streams { s.back = s.page }
+    s.replace_input = ""
+    s.confirm_copy = .None
+    s.confirm_close = false
+    if s.page is .History | .Home | .Decoder | .Intercept | .Repeater | .Streams | .Api { s.back = s.page }
     s.page = page
     s.loading = false
     s.error = ""
@@ -90,13 +98,18 @@ fn State.go(mut s: State, page: Page) {
 }
 
 fn State.open(mut s: State) needs { std.sys.Fs } {
-    let result = load_archive(s.path)
+    let result = load_document(s.path, |_| { true })
     s.finish_import(move result)
 }
 
-fn State.finish_import(mut s: State, move result: Result<Archive, str>) {
+fn State.finish_import(mut s: State, move result: Result<Loaded, str>) {
     match move result {
-        .Ok(a) => {
+        .Ok(.Contract(session)) => {
+            s.contract = move session
+            s.go(.Api)
+            s.path = ""
+        }
+        .Ok(.Log(a)) => {
             s.replace_file(move a)
             s.go(.History)
             s.path = ""
@@ -132,6 +145,8 @@ fn copy_status(host: u64, text: str) -> str needs { ui.WindowHost } {
 fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui.Cmds<Msg>
     needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     s.notice = ""
+    if !(msg is .Api(.FromHistory)) { s.confirm_copy = .None }
+    if !(msg is .Api(.Close)) { s.confirm_close = false }
     match move msg {
         .Close => cmds.quit()
         .Fullscreen => cmds.fullscreen()
@@ -158,10 +173,11 @@ fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui
             s.go(.Streams)
         }
         .FeedSwitch => { let other = !s.showing_lab; s.show_lab(other); s.archive.open_feed(false) }
+        .Api(action) => s.api_action(move action, host, mut cmds)
         .Feed(action) => s.feed_action(move action, host, mut cmds)
         .Repeat(action) => s.repeat_action(move action, host, mut cmds)
         .SwitchLog => { let other = !s.showing_lab; s.show_lab(other) }
-        .Path(text) => { s.path = move text; s.error = "" }
+        .Path(text) => { s.path = move text; s.error = ""; s.replace_input = "" }
         .HomeFolder => { let home = s.home.clone(); s.browse(home) }
         .WorkingFolder => s.browse(".")
         .Up => {

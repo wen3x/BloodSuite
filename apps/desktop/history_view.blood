@@ -179,6 +179,9 @@ fn history_view(s: State, mut v: ui.View<Msg>, p: Palette) {
     history_keys(mut v, size)
     v.key(.Char { ch: 105 }, ui.Mods { cmd: true }, .Details)
     v.key(.Char { ch: 114 }, ui.Mods { cmd: true }, .Repeat(.FromArchive))
+    if s.contract.spec is .Some(_) {
+        v.key(.Char { ch: 114 }, ui.Mods { cmd: true, shift: true }, .Api(.FromHistory))
+    }
     let total = a.ids.len()
     let first = a.start(size)
     let end = if first + size < total { first + size } else { total }
@@ -218,6 +221,10 @@ fn history_view(s: State, mut v: ui.View<Msg>, p: Palette) {
                     button(mut v, "stream", if width < 1000.0 { "Stream" } else { "Stream  Ctrl 6" }, p, .Normal, .Go(.Streams))
                 } else {
                     button(mut v, "repeat", if width < 1000.0 { "Repeat" } else { "Repeater  Ctrl R" }, p, .Normal, .Repeat(.FromArchive))
+                }
+                if s.contract.spec is .Some(_) {
+                    let caption = if s.confirm_copy == .Some(id) { "Replace?" } else { "To API" }
+                    button(mut v, "to-api", caption, p, .Normal, .Api(.FromHistory))
                 }
                 button(mut v, "reveal", if a.reveal { "Mask fields" } else { "Reveal fields" }, p, if a.reveal { .Active } else { .Muted }, .Reveal)
             } else { v.space() }

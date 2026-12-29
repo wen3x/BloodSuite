@@ -7,9 +7,31 @@ struct ImportJob {
     path: str
 }
 
+enum Loaded { Log(Archive), Contract(api.Session) }
+
+fn load_document(path: str, checkpoint: |u64| -> bool) -> Result<Loaded, str> needs { std.sys.Fs } {
+    if !api_path(path) {
+        let archive = load_monitored(path, checkpoint)
+        return match move archive {
+            .Ok(a) => .Ok(Loaded.Log(move a))
+            .Err(reason) => .Err(move reason)
+        }
+    }
+    if !checkpoint(0) { return .Err("Import cancelled") }
+    let spec = load_spec(path)
+    if !checkpoint(0) { return .Err("Import cancelled") }
+    match move spec {
+        .Ok(s) => {
+            let name = std.path.file_name(path) ?? "OpenAPI"
+            .Ok(Loaded.Contract(api.Session.open(move name, move s)))
+        }
+        .Err(reason) => .Err(move reason)
+    }
+}
+
 struct Completion {
     id: u64
-    result: Result<Archive, str>
+    result: Result<Loaded, str>
 }
 
 @derive(Copy)
@@ -59,7 +81,7 @@ fn Imports.start(jobs: Imports, id: u64, path: str) -> bool {
 
 fn Imports.read(jobs: Imports, job: ImportJob) needs { std.sys.Fs } {
     let id = job.id
-    let result = load_monitored(job.path, |count| {
+    let result = load_document(job.path, |count| {
         jobs.progress.with { mut status =>
             let current = status.id == id
             if current { status.count = count }

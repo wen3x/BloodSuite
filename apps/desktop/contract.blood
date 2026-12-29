@@ -17,3 +17,82 @@ fn load_spec(path: str) -> Result<openapi.Spec, str> needs { std.sys.Fs } {
         .Err(reason) => .Err(reason.message())
     }
 }
+
+enum ApiAction {
+    Close
+    FromHistory
+    Find
+    Filter(str)
+    Focus(u64)
+    Travel { direction: Travel, size: u64 }
+    Target(str)
+    Body(str)
+    Reply(bool)
+    Restore(bool)
+    Reset
+    Run
+    CopyRequest
+    CopyReply
+    Paste
+}
+
+fn State.from_history(mut s: State) {
+    let .Some(id) = s.archive.selected else { return }
+    if id >= s.archive.rows.len() { return }
+    let options = api.ImportOptions { include_query: s.archive.reveal, replace: s.confirm_copy == .Some(id) }
+    let result = s.contract.adopt(s.archive.rows[id].record.request, options)
+    s.confirm_copy = .None
+    if result == .Changed { s.confirm_copy = .Some(id) }
+    if result == .Ready {
+        s.go(.Api)
+        let fields = if options.include_query { "Path, query and body" } else { "Path and body only" }
+        s.notice = "History #${id + 1}   /   $fields"
+    } else { s.notice = result.message() }
+}
+
+fn State.api_action(mut s: State, move action: ApiAction, host: u64, mut cmds: ui.Cmds<Msg>) needs { ui.WindowHost } {
+    match move action {
+        .Close => {
+            if s.contract.changed() != 0 && !s.confirm_close {
+                s.confirm_close = true
+                s.notice = "Close again to discard edited drafts"
+            } else {
+                s.contract = api.Session.empty()
+                s.confirm_close = false
+            }
+        }
+        .FromHistory => s.from_history()
+        .Find => cmds.focus(ui.key("workspace").child("api").child("content").child("list").child("search").child("filter"))
+        .Filter(query) => s.contract.filter(move query)
+        .Focus(pos) => s.contract.select(pos)
+        .Travel { direction, size } => {
+            let count = s.contract.ids.len()
+            let at = s.contract.cursor
+            if count > 0 {
+                let pos = match direction {
+                    .First => 0u64
+                    .Last => count - 1
+                    .Up => at.saturating_sub(1)
+                    .Down => at + 1
+                    .PageUp => at.saturating_sub(size)
+                    .PageDown => at.saturating_add(size)
+                }
+                s.contract.select(if pos < count { pos } else { count - 1 })
+            }
+        }
+        .Target(path) => s.contract.set_target(move path)
+        .Body(body) => s.contract.set_body(move body)
+        .Reply(next) => s.contract.choose_reply(next)
+        .Restore(next) => s.contract.restore(next)
+        .Reset => s.contract.reset()
+        .Run => s.contract.run()
+        .CopyRequest => s.notice = copy_status(host, s.contract.request_text())
+        .CopyReply => s.notice = copy_status(host, s.contract.reply_text())
+        .Paste => {
+            if ui.engine.host_clipboard_read(host) is .Some(raw) {
+                if api.compact(raw) is .Some(body) { s.contract.set_body(move body) }
+                else { s.notice = "Paste valid JSON or one line of text up to 64 KiB" }
+            } else { s.notice = "Clipboard unavailable" }
+        }
+    }
+}

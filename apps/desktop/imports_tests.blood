@@ -32,7 +32,7 @@ test "cancel and reopen ignores stale polls, jobs and completions" {
         assert s.loading && s.ticket == 2
         jobs.read(old)
         assert jobs.output.try_recv() is .Err(.Empty)
-        let late = Completion { id: 1, result: .Ok(Archive { name: "stale" }) }
+        let late = Completion { id: 1, result: .Ok(Loaded.Log(Archive { name: "stale" })) }
         assert jobs.output.try_send(move late) is .Ok(_)
         let _ = update_imports(mut s, .PollImport(1), ui.Cmds.new<Msg>(), 0, jobs)
         let effects = update_imports(mut s, .PollImport(2), ui.Cmds.new<Msg>(), 0, jobs)

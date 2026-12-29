@@ -1,0 +1,225 @@
+namespace desktop
+
+priv fn api_keys(mut v: ui.View<Msg>, size: u64) {
+    let ctrl = ui.Mods { cmd: true }
+    let plain = ui.Mods {}
+    v.key(.Char { ch: 102 }, ctrl, .Api(.Find))
+    v.key(.Enter, ctrl, .Api(.Run))
+    v.key(.Escape, plain, .LeaveField)
+    v.key(.Up, plain, .Api(.Travel { direction: .Up, size }))
+    v.key(.Down, plain, .Api(.Travel { direction: .Down, size }))
+    v.key(.Home, plain, .Api(.Travel { direction: .First, size }))
+    v.key(.End, plain, .Api(.Travel { direction: .Last, size }))
+    v.key(.PageUp, plain, .Api(.Travel { direction: .PageUp, size }))
+    v.key(.PageDown, plain, .Api(.Travel { direction: .PageDown, size }))
+    v.key(.PageUp, ctrl, .Api(.Reply(false)))
+    v.key(.PageDown, ctrl, .Api(.Reply(true)))
+}
+
+priv fn verb_color(p: Palette, method: str) -> ui.Color {
+    match method {
+        "GET" | "HEAD" => p.green
+        "POST" => p.blue
+        "DELETE" => p.accent
+        _ => p.amber
+    }
+}
+
+priv fn operation_row(mut v: ui.View<Msg>, p: Palette, a: api.Session, op: openapi.Operation,
+    pos: u64, width: f32) {
+    let active = a.cursor == pos
+    let row = v.style(ui.Style {
+        bg: .Some(if active { p.tint } else { p.base })
+        hover_bg: .Some(if active { p.tint } else { p.raised })
+    })
+    v.row_ix(pos, ui.Box { h: .Fixed(54.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(14.0, 0.0), style: row }) { mut v =>
+        cell(mut v, "method", op.method, .Fixed(55.0), verb_color(p, op.method))
+        v.col("route", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            cell(mut v, "path", cell_text(op.path, width - 113.0), .Fill, if active { p.accent } else { p.text })
+            let summary = if op.summary != "" { op.summary.clone() } else { op.operation_id.clone() }
+            if summary != "" { label(mut v, "summary", cell_text(summary, width - 109.0), p.dim, 12.0, ui.FACE_REGULAR) }
+        }
+        if a.modified(a.ids[pos]) { label(mut v, "edited", "•", p.amber, 15.0, ui.FACE_BOLD) }
+    }
+    v.on_click(.Api(.Focus(pos)))
+}
+
+priv fn operation_list(mut v: ui.View<Msg>, p: Palette, a: api.Session, spec: openapi.Spec, width: f32, size: u64) {
+    let first = a.cursor / size * size
+    let count = a.ids.len()
+    let last = if first + size < count { first + size } else { count }
+    v.col("list", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
+        v.row("search", ui.Box { pad: ui.Insets.all(12.0) }) { mut v =>
+            field(mut v, "filter", "Find operation   Ctrl F", a.query, p, |move text| { Msg.Api(.Filter(move text)) })
+            v.on_key(.Enter, ui.Mods {}, .LeaveField)
+        }
+        rule(mut v, "head", p)
+        v.col("rows", ui.Box { h: .Fill }) { mut v =>
+            for pos in first..last { operation_row(mut v, p, a, spec.operations[a.ids[pos]], pos, width) }
+            if count == 0 {
+                v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    label(mut v, "text", "No matching operations", p.dim, 13.0, ui.FACE_MEDIUM)
+                }
+            }
+        }
+        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+            if ev.kind is .Wheel { dy, .. } && dy != 0.0 {
+                let direction = if dy > 0.0 { Travel.Down } else { Travel.Up }
+                .Send(.Api(.Travel { direction, size }))
+            } else { .Pass }
+        }
+        rule(mut v, "foot", p)
+        v.row("pages", ui.Box { gap: 6.0, h: .Fixed(46.0), align: .Center, pad: ui.Insets.xy(13.0, 0.0) }) { mut v =>
+            let from = if count == 0 { 0u64 } else { first + 1 }
+            label(mut v, "range", "$from–$last of $count", p.dim, 12.0, ui.FACE_MONO)
+            v.space()
+            if first > 0 { button(mut v, "prev", "‹", p, .Normal, .Api(.Travel { direction: .PageUp, size })) }
+            if last < count { button(mut v, "next", "›", p, .Normal, .Api(.Travel { direction: .PageDown, size })) }
+        }
+    }
+}
+
+priv fn api_header(mut v: ui.View<Msg>, p: Palette, a: api.Session, spec: openapi.Spec, confirm: bool, width: f32) {
+    v.row("toolbar", ui.Box { align: .Center, h: .Fixed(58.0), pad: ui.Insets.xy(18.0, 0.0), gap: 14.0 }) { mut v =>
+        let title = if spec.title == "" { a.name.clone() } else { spec.title.clone() }
+        label(mut v, "title", cell_text(title, if width < 1000.0 { 155.0 } else { 246.0 }), p.text, 19.0, ui.FACE_SEMIBOLD)
+        label(mut v, "version", "OpenAPI ${spec.version}", p.dim, 12.0, ui.FACE_MONO)
+        if width >= 1060.0 { label(mut v, "file", cell_text(a.name, width - 855.0), p.dim, 12.0, ui.FACE_REGULAR) }
+        v.space()
+        if a.changed() > 0 { label(mut v, "edited", "${a.changed()} edited", p.amber, 12.0, ui.FACE_MEDIUM) }
+        label(mut v, "offline", "Offline", p.green, 13.0, ui.FACE_MEDIUM)
+        button(mut v, "open", "Open file", p, .Normal, .Go(.Open))
+        button(mut v, "close", if confirm { "Discard edits" } else { "Close API" }, p, if confirm { .Primary } else { .Muted }, .Api(.Close))
+    }
+}
+
+priv fn api_report(mut v: ui.View<Msg>, p: Palette, a: api.Session, width: f32) {
+    let (text, ink) = if a.problem != "" {
+        (a.problem.clone(), p.accent)
+    } else if a.attempted && !a.request.ok() {
+        (a.request.problem.clone(), p.accent)
+    } else if !a.response.ok() {
+        ("Response example   /   ${a.response.problem}", p.amber)
+    } else if a.succeeded() {
+        let detail = if a.request.partial { "Partial checks" } else if a.request.checked == 0 { "Route matched" } else { "Request checks passed" }
+        ("Run #${a.revision}    ·    $detail", if a.request.partial { p.amber } else { p.green })
+    } else {
+        ("Run locally to check the request and view the selected example.", p.dim)
+    }
+    label(mut v, "report", cell_text(text, width - 18.0), ink, 12.5, ui.FACE_MEDIUM)
+}
+
+priv fn api_preview(mut v: ui.View<Msg>, p: Palette, a: api.Session, side: history.Side, width: ui.Sizing) {
+    let request = side == .Request
+    let name = if request { "Request" } else { "Mock response" }
+    v.col(name, ui.Box { w: width, h: .Fill, style: surface(mut v, p.base) }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(42.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0), gap: 8.0 }) { mut v =>
+            label(mut v, "name", name, p.text, 13.0, ui.FACE_SEMIBOLD)
+            v.space()
+            if request {
+                button(mut v, "copy", "Copy", p, .Normal, .Api(.CopyRequest))
+            } else if a.succeeded() && a.response_preview != "" {
+                button(mut v, "copy", "Copy body", p, .Normal, .Api(.CopyReply))
+            }
+        }
+        rule(mut v, "line", p)
+        v.scroll("scroll", ui.Box { h: .Fill, pad: ui.Insets.all(12.0) }) { mut v =>
+            let content = if request { a.request_preview.clone() } else { a.response_preview.clone() }
+            if content != "" {
+                v.text_box("code", content, .Fill, .Hug, v.style(type_style(p.text, 13.0, ui.FACE_MONO)))
+            } else {
+                let info = if request { "No request body" } else if !a.attempted { "Waiting for a local run" }
+                    else if !a.request.ok() { "Fix the highlighted issue first" } else { "No response body" }
+                label(mut v, "empty", info, p.dim, 12.0, ui.FACE_REGULAR)
+            }
+        }
+    }
+}
+
+priv fn api_editor(mut v: ui.View<Msg>, p: Palette, a: api.Session, spec: openapi.Spec, width: f32) {
+    let compact = v.height() < 660.0
+    let gap = if compact { 6.0 } else { 12.0 }
+    let inner = width - 32.0
+    v.col("editor", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(16.0, gap), gap, style: surface(mut v, p.surface) }) { mut v =>
+        if a.blueprint is .Some(bp) {
+            let op = spec.operations[a.draft.id]
+            let title = if op.summary != "" { op.summary.clone() } else { op.path.clone() }
+            v.row("operation", ui.Box { align: .Center, gap: 10.0, h: .Fixed(34.0) }) { mut v =>
+                label(mut v, "title", cell_text(title, inner - 218.0), p.text, 17.0, ui.FACE_SEMIBOLD)
+                if op.deprecated { label(mut v, "old", "Deprecated", p.amber, 12.0, ui.FACE_MEDIUM) }
+                v.space()
+                if a.run_count() > 0 {
+                    button(mut v, "older", "‹", p, .Normal, .Api(.Restore(false)))
+                    label(mut v, "count", if a.run_count() == 1 { "1 run" } else { "${a.run_count()} runs" }, p.dim, 12.0, ui.FACE_MONO)
+                    button(mut v, "newer", "›", p, .Normal, .Api(.Restore(true)))
+                }
+                button(mut v, "reset", "Reset", p, .Muted, .Api(.Reset))
+            }
+            v.row("url", ui.Box { align: .Center, gap: 11.0 }) { mut v =>
+                label(mut v, "verb", bp.method, verb_color(p, bp.method), 14.0, ui.FACE_MONO)
+                field(mut v, "target", "Relative path", a.draft.target, p, |move text| { Msg.Api(.Target(move text)) })
+                v.on_key(.Enter, ui.Mods { cmd: true }, .Api(.Run))
+                button(mut v, "send", if width < 720.0 { "Run mock" } else { "Run mock   Ctrl Enter" }, p, .Primary, .Api(.Run))
+            }
+            v.row("body-info", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                let kind = if bp.body.mime != "" { cell_text(bp.body.mime, inner - 305.0) } else { "Body" }
+                label(mut v, "mime", kind, p.dim, 12.0, ui.FACE_MONO)
+                if bp.required { label(mut v, "required", "Required", p.amber, 12.0, ui.FACE_MEDIUM) }
+                if bp.body.origin != .Missing {
+                    label(mut v, "source", if bp.body.origin == .Schema { "From schema" } else { "Example" }, p.dim, 12.0, ui.FACE_REGULAR)
+                }
+                v.space()
+                button(mut v, "paste", "Paste body", p, .Normal, .Api(.Paste))
+            }
+            field(mut v, "body", "Request body", a.draft.body, p, |move text| { Msg.Api(.Body(move text)) })
+            v.on_key(.Enter, ui.Mods { cmd: true }, .Api(.Run))
+            v.row("variants", ui.Box { align: .Center, gap: 8.0, h: .Fixed(33.0) }) { mut v =>
+                if a.draft.reply < bp.replies.len() {
+                    let reply = bp.replies[a.draft.reply]
+                    if bp.replies.len() > 1 { button(mut v, "prev", "‹", p, .Normal, .Api(.Reply(false))) }
+                    let color = if reply.status.starts_with("2") { p.green } else { p.amber }
+                    label(mut v, "status", reply.status, color, 14.0, ui.FACE_MONO)
+                    if bp.replies.len() > 1 { button(mut v, "next", "›", p, .Normal, .Api(.Reply(true))) }
+                    label(mut v, "desc", cell_text(reply.description, inner - 350.0), p.text, 13.0, ui.FACE_MEDIUM)
+                    v.space()
+                    label(mut v, "type", cell_text(reply.body.mime, 215.0), p.dim, 12.0, ui.FACE_MONO)
+                } else {
+                    label(mut v, "empty", "No response defined   /   Request checks only", p.dim, 12.0, ui.FACE_REGULAR)
+                }
+            }
+            api_report(mut v, p, a, inner)
+            v.row("previews", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+                api_preview(mut v, p, a, .Request, .Fixed((inner - 8.0) * 0.5))
+                api_preview(mut v, p, a, .Response, .Fill)
+            }
+        } else {
+            label(mut v, "error", a.problem, p.accent, 14.0, ui.FACE_MEDIUM)
+        }
+    }
+}
+
+fn api_view(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let a = s.contract
+    let width = v.width()
+    let list = std.f32.clamp(width * 0.288, 246.0, 410.0)
+    let size = std.f32.clamp(std.f32.floor((v.height() - 255.0) / 54.0), 1.0, 60.0).to_u64()
+    if a.spec is .Some(_) { api_keys(mut v, size) }
+    v.col("api", ui.Box { h: .Fill }) { mut v =>
+        if a.spec is .Some(spec) {
+            api_header(mut v, p, a, spec, s.confirm_close, width)
+            rule(mut v, "line", p)
+            v.row("content", ui.Box { h: .Fill }) { mut v =>
+                operation_list(mut v, p, a, spec, list, size)
+                v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fill, style: surface(mut v, p.line) })
+                api_editor(mut v, p, a, spec, width - list - 1.0)
+            }
+        } else {
+            v.col("empty", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 16.0 }) { mut v =>
+                label(mut v, "title", "Open your API", p.text, 26.0, ui.FACE_SEMIBOLD)
+                label(mut v, "info", "Inspect OpenAPI 3 operations and try requests against local examples.", p.dim, 15.0, ui.FACE_REGULAR)
+                label(mut v, "limits", "YAML or JSON   /   8 MiB   /   Offline", p.dim, 13.0, ui.FACE_MONO)
+                button(mut v, "open", "Open file   Ctrl O", p, .Primary, .Go(.Open))
+            }
+        }
+    }
+}

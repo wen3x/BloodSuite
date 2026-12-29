@@ -1,0 +1,109 @@
+namespace desktop
+
+priv fn spec_text() -> str {
+    r#"openapi: 3.1.0
+paths:
+  /notes:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: {type: string}
+      responses:
+        '201':
+          description: Written
+          content:
+            application/json:
+              example: {id: 42}
+        '400': {description: Invalid}
+    get: {}
+"#
+}
+
+test "background contract import keeps the active archive and requires confirmation to replace edits" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("inputs")?
+        std.sys.write_text("inputs/notes.yaml", spec_text())?
+        std.sys.write_text("inputs/notes.json", "bad")?
+        std.sys.write_text("inputs/notes.yml", spec_text())?
+        let jobs = Imports.new()
+        defer Imports.release(move jobs)
+        let s = State { archive: example_archive(), page: .Open }
+        s.browse("inputs")
+        assert s.folder.items.len() == 3
+        s.path = "inputs/notes.yaml"
+        let effects = update_imports(mut s, .Open, ui.Cmds.new<Msg>(), 0, jobs)
+        assert s.loading && s.contract.spec is .None
+        let .Ok(job) = jobs.input.try_recv() else { assert false; return }
+        jobs.read(job)
+        let _ = update_imports(mut s, .PollImport(1), move effects, 0, jobs)
+        assert s.page == .Api && s.contract.ids.len() == 2 && s.contract.name == "notes.yaml"
+        assert s.archive.selected == .Some(2)
+        s.contract.set_body("{}")
+        s.go(.Open)
+        s.path = "inputs/notes.json"
+        s.accept_path()
+        assert s.replace_input == s.path && !s.loading && s.ticket == 1
+        s.accept_path()
+        assert s.loading
+        s.open()
+        assert s.page == .Open && s.error != "" && s.contract.draft.body == "{}"
+        assert s.contract.changed() == 1 && s.archive.selected == .Some(2)
+        jobs.stop()
+    }
+}
+
+test "travel, mock, restore and close keep API state independent of history" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.write_text("sample.yml", spec_text())?
+        let s = State { path: "sample.yml" }
+        s.open()
+        let cmds = ui.Cmds.new<Msg>()
+        s.api_action(.Run, 0, mut cmds)
+        assert s.contract.succeeded() && s.contract.reply_text() == r#"{"id":42}"#
+        s.api_action(.Reply(true), 0, mut cmds)
+        s.api_action(.Body("{}"), 0, mut cmds)
+        s.api_action(.Run, 0, mut cmds)
+        assert s.contract.request.problem == "Body/title is required"
+        s.api_action(.Travel { direction: .Down, size: 6 }, 0, mut cmds)
+        assert s.contract.selected == .Some(1)
+        s.api_action(.Travel { direction: .First, size: 6 }, 0, mut cmds)
+        assert s.contract.draft.body == "{}"
+        s.api_action(.Restore(false), 0, mut cmds)
+        assert s.contract.succeeded() && s.contract.draft.reply == 0
+        s.api_action(.Body("{}"), 0, mut cmds)
+        let next = update(mut s, .Api(.Close), move cmds, 0)
+        assert s.confirm_close && s.contract.spec is .Some(_)
+        let _ = update(mut s, .Api(.Close), move next, 0)
+        assert !s.confirm_close && s.contract.spec is .None
+    }
+}
+
+test "using To API twice can replace a draft without editing the selected source or importing a hidden query" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.write_text("notes.yml", spec_text())?
+        let s = State { path: "notes.yml" }
+        s.open()
+        let record = wire.Exchange {
+            request: wire.Request {
+                method: "POST", url: "https://example.test/notes?key=omit"
+                body: wire.Body { content: .Some(r#"{"title":"Local"}"#) }
+            }
+            response: wire.Response { status: 201 }
+        }
+        s.archive = Archive.from_log("test", [move record])
+        s.go(.History)
+        s.contract.set_body("{}")
+        let cmds = update(mut s, .Api(.FromHistory), ui.Cmds.new<Msg>(), 0)
+        assert s.confirm_copy == .Some(0) && s.page == .History && s.contract.draft.body == "{}"
+        let _ = update(mut s, .Api(.FromHistory), move cmds, 0)
+        assert s.page == .Api && s.confirm_copy is .None
+        assert s.contract.draft.body.contains("Local") && s.contract.draft.target == "/notes"
+        assert s.archive.rows[0].record.request.url.contains("key=omit")
+    }
+}
