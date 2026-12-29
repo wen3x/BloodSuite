@@ -1,0 +1,57 @@
+namespace openapi
+
+priv fn routes() -> Spec fails { Error } {
+    parse(r##"openapi: 3.1.0
+paths:
+  /notes/{id}:
+    get:
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: integer, minimum: 1}}
+        - {in: query, name: lang, required: true, schema: {type: string, enum: [en, ru]}}
+        - {in: query, name: pinned, schema: {type: boolean}}
+      responses:
+        default: {description: Unexpected}
+        '2XX': {description: Success}
+        '200': {description: OK}
+    post: {}
+  /notes/latest:
+    get: {}
+  /notes/{id}/labels/{name}:
+    get: {}
+  /files/{name}.json:
+    get: {}
+  /files/{name}.{format}:
+    get: {}
+"##)?
+}
+
+test "match literal paths ahead of placeholders, respect boundaries, methods and suffixes" {
+    let s = routes()?
+    assert s.find_operation("get", "/notes/latest?mode=all") == .Some(2)
+    assert s.find_operation("GET", "/notes/22") == .Some(0)
+    assert s.find_operation("POST", "/notes/a%2Fb") == .Some(1)
+    assert s.find_operation("GET", "/notes/22/labels/%D0%9C") == .Some(3)
+    assert s.find_operation("GET", "/files/file.json.json") == .Some(4)
+    assert s.find_operation("GET", "/files/файл.csv") == .Some(5)
+    assert s.find_operation("DELETE", "/notes/22") == .None
+    for target in ["//notes/22", "/notes/", "/notes/1/2", "/notes/%GG", "/notes/a#b",
+        "/notes/{id}", "/notes/A B", "https://example.test/notes/12", "/notes/1/labels/"] {
+        assert s.find_operation("GET", target) == .None
+    }
+}
+
+test "check decoded scalar parameters, required query fields and response code ranges" {
+    let s = routes()?
+    let bp = s.describe(0)?
+    assert bp.target == "/notes/1?lang=en"
+    let ok = s.check_request(bp, "/notes/8?lang=%72u&pinned=true", "")
+    assert ok.ok() && ok.checked == 3 && !ok.partial
+    assert s.check_request(bp, "/notes/0?lang=en", "").problem == "Path/id · below the allowed range"
+    assert s.check_request(bp, "/notes/1", "").problem == "Query/lang is required"
+    assert s.check_request(bp, "/notes/1?lang=fr", "").problem == "Query/lang · outside the allowed values"
+    assert s.check_request(bp, "/notes/1?lang=ru&pinned=1", "").problem == "Query/pinned · expected boolean"
+    assert s.check_request(bp, "/notes/1?lang=en&bad=%gg", "").problem == "Invalid query encoding"
+    assert !s.check_request(bp, "/notes/", "").ok()
+    assert bp.reply_for(200) == .Some(2) && bp.reply_for(204) == .Some(1)
+    assert bp.reply_for(400) == .Some(0) && bp.reply_for(700) == .None
+}

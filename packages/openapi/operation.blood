@@ -21,6 +21,7 @@ pub struct Reply {
 }
 
 pub struct Blueprint {
+    template: str
     method: str
     target: str
     parameters: Vec<Parameter>
@@ -221,6 +222,7 @@ pub fn Spec.describe(s: Spec, index: u64) -> Blueprint fails { Error } {
         }
     }
     Blueprint {
+        template: s.operations[index].path.clone()
         method: s.operations[index].method.clone(), target: move route, parameters: move params
         required, body: move request, replies: move replies, preferred_reply
     }

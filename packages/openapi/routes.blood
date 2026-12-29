@@ -1,0 +1,170 @@
+/// Work on an origin-form request target. This module has no concept of a
+/// server to contact. A matching path is sufficient for offline comparison.
+namespace openapi
+
+priv fn relative(target: str) -> bool {
+    if !target.starts_with("/") || target.starts_with("//") || target.len > MAX_TARGET { return false }
+    let bytes: [u8] = target
+    for b in bytes {
+        if b <= 32 || b == 127 || b == '#' || b == 92 || b == '{' || b == '}' { return false }
+    }
+    true
+}
+
+priv fn path_only(target: str) -> str {
+    let end = std.text.find(target, "?") ?? target.len
+    target[..end].clone()
+}
+
+// Compare literals before decoding a single placeholder. In particular a
+// percent-encoded slash is data, never another path separator.
+priv fn bind(template: str, path: str, mut out: Vec<std.url.Param>) -> bool {
+    let t = 0u64
+    let at = 0u64
+    while (try std.text.find_from(template, "{", t)) is .Ok(begin) {
+        let prefix = template[t..begin]
+        if !path[at..].starts_with(prefix) { return false }
+        at += prefix.len
+        let .Ok(end) = try std.text.find_from(template, "}", begin + 1) else { return false }
+        if end == begin + 1 || out.len() == MAX_PARAMETERS { return false }
+        let name = template[begin + 1..end].clone()
+        t = end + 1
+        let stop = std.text.find_from(template, "{", t) ?? template.len
+        let suffix = template[t..stop]
+        let limit = std.text.find_from(path, "/", at) ?? path.len
+        let boundary = if suffix.len == 0 {
+            if stop != template.len { return false }
+            path.len
+        } else if suffix.starts_with("/") {
+            limit
+        } else {
+            let first = std.text.find(suffix, "/") ?? suffix.len
+            let part = suffix[..first]
+            if first < suffix.len || stop == template.len {
+                if !path[at..limit].ends_with(part) { return false }
+                limit - part.len
+            } else {
+                let .Ok(sep) = try std.text.find(path[at..limit], part) else { return false }
+                at + sep
+            }
+        }
+        if boundary <= at || boundary > limit { return false }
+        let decoded = ""
+        if (try std.url.decode_segment(path[at..boundary], mut decoded)) is .Err(_) { return false }
+        out.push(std.url.Param { key: move name, value: move decoded })
+        at = boundary
+    }
+    template[t..] == path[at..]
+}
+
+pub fn Spec.find_operation(s: Spec, method: str, target: str) -> Option<u64> {
+    if !relative(target) || method.len > 16 { return .None }
+    let path = path_only(target)
+    let verb = std.text.upper(method)
+    let best: Option<u64> = .None
+    let literals = 0u64
+    for i in 0..s.operations.len() {
+        let op = s.operations[i]
+        if op.method != verb { continue }
+        if op.path == path { return .Some(i) }
+        if !op.path.contains("{") { continue }
+        let args: Vec<std.url.Param> = []
+        if bind(op.path, path, mut args) {
+            let count = op.path.len
+            for arg in args { count = count.saturating_sub(arg.key.len + 2) }
+            if best is .None || count > literals {
+                literals = count
+                best = .Some(i)
+            }
+        }
+    }
+    best
+}
+
+pub fn Blueprint.reply_for(bp: Blueprint, status: u64) -> Option<u64> {
+    if status < 100 || status > 599 { return .None }
+    let wanted = "$status"
+    let range = "${status / 100}XX"
+    let fallback: Option<u64> = .None
+    let group: Option<u64> = .None
+    for i in 0..bp.replies.len() {
+        let code = bp.replies[i].status
+        if code == wanted { return .Some(i) }
+        if code == "default" { fallback = .Some(i) }
+        if code == range { group = .Some(i) }
+    }
+    if group is .Some(_) { group } else { fallback }
+}
+
+priv fn check_parameter(s: Spec, param: Parameter, values: Vec<std.url.Param>, mut r: Review) -> str fails { Error } {
+    let label = field(if param.path { "Path" } else { "Query" }, param.name)
+    let seen = false
+    for item in values {
+        if item.key != param.name { continue }
+        if seen { r.partial = true }
+        seen = true
+        if param.required && item.value == "" { return "$label is required" }
+        let .Some(schema) = param.schema else { continue }
+        let resolved = deref(s.doc, s.root, schema)?
+        let kind = schema_type(s.doc, resolved)
+        if kind == "array" || kind == "object" { r.partial = true; continue }
+        let value: std.json.Value = if kind == "integer" || kind == "number" || kind == "boolean" {
+            let .Ok(parsed) = try std.json.decode_value_bytes(item.value, 1) else { return "$label · expected $kind" }
+            move parsed
+        } else {
+            std.json.Value.Str { value: item.value.clone() }
+        }
+        let problem = validate(s, resolved, value, label, 0, mut r)?
+        if problem != "" { return move problem }
+    }
+    if !seen && param.required { return "$label is required" }
+    ""
+}
+
+priv fn inspect_target(s: Spec, bp: Blueprint, target: str, mut r: Review) -> str fails { Error } {
+    if !relative(target) { return "Enter a relative path with all placeholders filled in" }
+    let path = path_only(target)
+    let captures: Vec<std.url.Param> = []
+    if !bind(bp.template, path, mut captures) { return "Path does not match the selected operation" }
+    let decoded = ""
+    if (try std.url.decode_segment(path, mut decoded)) is .Err(_) { return "Invalid path encoding" }
+    let values: Vec<std.url.Param> = []
+    if path.len < target.len {
+        let query = target[path.len + 1..].clone()
+        let at = 0u64
+        while at < query.len {
+            if values.len() == MAX_PARAMETERS { fail .Limit }
+            let item: Option<std.url.Param> = try {
+                .Some(std.url.next_param(query, mut at)?)
+            } catch {
+                std.NotFound { .. } => .None
+                std.Malformed { .. } => return "Invalid query encoding"
+            }
+            if item is .Some(pair) { values.push(pair.clone()) }
+        }
+    }
+    for p in bp.parameters {
+        let issue = if p.path {
+            check_parameter(s, p, captures, mut r)?
+        } else {
+            check_parameter(s, p, values, mut r)?
+        }
+        if issue != "" { return move issue }
+    }
+    ""
+}
+
+priv fn inspect_request(s: Spec, bp: Blueprint, target: str, body: str, mut r: Review) -> str fails { Error } {
+    let problem = inspect_target(s, bp, target, mut r)?
+    if problem != "" { return move problem }
+    inspect_body(s, bp.body, body, bp.required, mut r)?
+}
+
+pub fn Spec.check_request(s: Spec, bp: Blueprint, target: str, body: str) -> Check {
+    let r = Review { input: true }
+    let issue = match try inspect_request(s, bp, target, body, mut r) {
+        .Ok(problem) => move problem
+        .Err(reason) => reason.message()
+    }
+    Check { problem: move issue, checked: r.checked, partial: r.partial }
+}
