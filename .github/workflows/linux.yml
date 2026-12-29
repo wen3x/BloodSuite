@@ -35,6 +35,10 @@ jobs:
         run: |
           export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
           timeout 90 scripts/test-streams
+      - name: Verify the X11 API editor and HAR transfers
+        run: |
+          export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+          timeout 90 scripts/test-api
       - name: Verify the relocatable archive
         run: |
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
@@ -47,6 +51,7 @@ jobs:
           export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
           timeout 30 "$target"/bloodsuite-*/bloodsuite --demo --headless-render "$target/test.png" --frames 2
           test -s "$target/test.png"
+          "$target"/bloodsuite-*/bloodsuite --check-api "$target"/bloodsuite-*/examples/notes.yaml replaceNote | grep -F '"operations":5,"matches":1'
       - name: Save a development snapshot
         uses: actions/upload-artifact@v4
         with:

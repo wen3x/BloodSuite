@@ -10,7 +10,8 @@ name="bloodsuite-$version-dev-$sha-linux-x86_64"
 stage=$(mktemp -d "$PWD/build/pack.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 dir="$stage/$name"
-mkdir -p "$dir/lib" "$dir/licenses/blood"
+mkdir -p "$dir/lib" "$dir/licenses/blood" "$dir/examples"
+install -m 644 examples/notes.yaml "$dir/examples/"
 install -m 755 "$input" "$dir/bloodsuite"
 install -m 644 .local/lib/libwgpu_native.so "$dir/lib/"
 install -m 644 packaging/linux/README.txt LICENSE "$dir/"
