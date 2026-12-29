@@ -1,0 +1,184 @@
+/// Browser-side fixture assets. No CDN, scripts from third parties, accounts,
+/// cookies, external links or data stored in the browser.
+namespace lab
+
+fn page() -> str {
+    """
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Store API · BloodSuite</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg width="26" height="28" aria-hidden="true" viewBox="0 0 26 28">
+        <path fill="#d92e51" d="M13 1 24 18 13 27 2 18Z"/>
+        <path fill="none" stroke="#fff" stroke-width="2" d="M1 17H9L12 12 15 20 18 17H25"/>
+      </svg> BloodSuite
+    </div>
+    <span>Local browser lab</span>
+  </header>
+  <main>
+    <div class="intro">
+      <div>
+        <h1>Store API</h1>
+        <p>Send a request, then review it in BloodSuite’s Intercept tab.</p>
+      </div>
+      <button id="catalog">View catalog</button>
+    </div>
+    <section>
+      <article>
+        <div class="art warm">
+          <svg viewBox="0 0 300 210" role="img" aria-label="Coral mushroom table lamp">
+            <defs>
+              <linearGradient id="cap"><stop stop-color="#b73525"/><stop offset=".35" stop-color="#ed6947"/><stop offset=".84" stop-color="#de482d"/><stop offset="1" stop-color="#a42f26"/></linearGradient>
+              <linearGradient id="base"><stop stop-color="#b72c1c"/><stop offset=".45" stop-color="#ed5b3a"/><stop offset="1" stop-color="#952a22"/></linearGradient>
+              <linearGradient id="under" x2="0" y2="1"><stop stop-color="#fadfb6"/><stop offset="1" stop-color="#fff5da"/></linearGradient>
+            </defs>
+            <ellipse cx="153" cy="181" rx="93" ry="9" fill="#6a250e" opacity=".11"/>
+            <ellipse cx="150" cy="107" rx="94" ry="11" fill="url(#under)"/>
+            <path fill="url(#base)" d="M135 107H165Q163 150 194 171Q199 184 150 184Q101 184 106 171Q137 150 135 107"/>
+            <path fill="#6c1a17" d="M135 107H165V119Q150 120 135 118" opacity=".3"/>
+            <path fill="url(#cap)" d="M56 108C56 -1 244 -1 244 108C212 101 89 101 56 108"/>
+            <path fill="none" stroke="#f38259" stroke-width="1.5" d="M56 108Q150 98 244 108"/>
+          </svg>
+        </div>
+        <div class="line"><h2>Orbit</h2><strong>€49</strong></div>
+        <p>Coral table lamp · 7 in stock</p>
+        <div class="order">
+          <input id="orbit" aria-label="Orbit quantity" type="number" value="2" min="1" max="7">
+          <button data-product="18" class="buy">Add to cart</button>
+        </div>
+      </article>
+      <article>
+        <div class="art cool">
+          <svg viewBox="0 0 300 210" role="img" aria-label="Blue angled reading lamp">
+            <defs>
+              <linearGradient id="navy"><stop stop-color="#1b337e"/><stop offset=".5" stop-color="#345fc6"/><stop offset="1" stop-color="#112567"/></linearGradient>
+              <linearGradient id="cone" x2=".85" y2="1"><stop stop-color="#4879de"/><stop offset=".65" stop-color="#204eb0"/><stop offset="1" stop-color="#102970"/></linearGradient>
+            </defs>
+            <ellipse cx="149" cy="183" rx="99" ry="9" fill="#152849" opacity=".12"/>
+            <path fill="none" stroke="url(#navy)" stroke-width="11" stroke-linejoin="round" d="M174 174 211 75 131 48"/>
+            <path fill="url(#navy)" d="M113 172H228V181Q172 192 113 181Z"/>
+            <ellipse cx="170.5" cy="172" rx="57.5" ry="8" fill="#2f54b0"/>
+            <circle cx="211" cy="75" r="13" fill="#213e90"/>
+            <circle cx="211" cy="75" r="6" fill="#b9c9ed"/>
+            <g transform="rotate(32 109 79)">
+              <rect x="95" y="21" width="28" height="37" rx="5" fill="url(#navy)"/>
+              <path fill="url(#cone)" d="M46 104 82 48Q109 38 136 48L172 104Z"/>
+              <ellipse cx="109" cy="104" rx="63" ry="11" fill="#fff5d0"/>
+            </g>
+          </svg>
+        </div>
+        <div class="line"><h2>Zenith</h2><strong>€92</strong></div>
+        <p>Blue reading lamp · 4 in stock</p>
+        <div class="order">
+          <input id="zenith" aria-label="Zenith quantity" type="number" value="1" min="1" max="4">
+          <button data-product="42" class="buy">Add to cart</button>
+        </div>
+      </article>
+      <aside>
+        <div class="line"><h2>Cart</h2><strong id="total">€0</strong></div>
+        <div class="actions"><button id="refresh">Refresh</button><button id="reset">Clear cart</button></div>
+        <div id="status" role="status">Ready</div>
+        <pre id="result">The next API response will appear here.</pre>
+      </aside>
+    </section>
+    <footer>All products are examples. The cart resets when the lab restarts.</footer>
+  </main>
+</body>
+</html>
+"""
+}
+
+fn style() -> str {
+    """
+* { box-sizing: border-box }
+body { margin: 0; background: #f7f7f4; color: #242328; font: 15px/1.5 system-ui, sans-serif }
+header, main { width: min(1120px, 92%); margin: auto }
+header, .brand, .intro, .line, .actions, .order { display: flex; align-items: center; gap: 12px }
+header, .intro, .line { justify-content: space-between }
+header { height: 74px; border-bottom: 1px solid #dcdcd7; font-size: 13px; color: #575960 }
+.brand { color: #18181c; font-weight: 700; font-size: 18px; gap: 8px }
+.intro { margin: 48px 0 30px }
+h1, h2, p { margin: 0 }
+h1 { font-size: clamp(32px, 4vw, 48px); line-height: 1.15; letter-spacing: -.045em; margin-bottom: 10px }
+h2 { font-size: 22px; letter-spacing: -.03em }
+strong { font-size: 20px; font-variant-numeric: tabular-nums }
+p, footer { color: #61626a }
+section { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px }
+article, aside { background: white; padding: 18px; border-radius: 18px; border: 1px solid #e4e3df }
+.art { border-radius: 11px; display: grid; place-items: center; height: 222px; margin-bottom: 18px }
+.art svg { width: 100%; height: 100%; max-height: 213px }
+.warm { background: #f6e5d6 }
+.cool { background: #dce5f6 }
+article p { margin: 4px 0 20px; font-size: 14px }
+input, button { height: 42px; border: 1px solid #dadade; border-radius: 9px; background: white; padding: 0 16px; font: 600 14px system-ui; color: inherit }
+input { width: 74px; font-variant-numeric: tabular-nums }
+button { cursor: pointer; transition: background .12s }
+button:hover { background: #f0f0f3 }
+button:focus-visible, input:focus-visible { outline: 3px solid #df4161; outline-offset: 3px }
+button:disabled { opacity: .58; cursor: wait }
+.buy { background: #25252b; color: white; border: none; flex: 1 }
+.buy:hover { background: #41404a }
+aside { background: #18191f; color: #f5f5f7; border-color: #18191f; padding: 24px }
+.actions { margin: 18px 0 28px }
+.actions button { background: #2b2d36; border: 0; padding: 0 12px; height: 36px }
+.actions button:hover { background: #3b3e4b }
+#status { font-size: 13px; color: #7ee6bb; font-weight: 600 }
+#status[data-kind="busy"] { color: #ffc474 }
+#status[data-kind="error"] { color: #ff8296 }
+pre { margin: 12px 0 0; padding-top: 15px; border-top: 1px solid #373942; font: 13px/1.55 ui-monospace, monospace; color: #d6d7e1; overflow-wrap: anywhere; white-space: pre-wrap; max-height: 235px; overflow-y: auto }
+footer { margin: 24px 0 36px; font-size: 13px }
+@media (max-width: 930px) { section { grid-template-columns: repeat(2, minmax(0, 1fr)) } aside { grid-column: 1 / -1 } }
+@media (max-width: 620px) { section { grid-template-columns: 1fr } .intro { flex-wrap: wrap; margin-top: 26px } }
+"""
+}
+
+fn script() -> str {
+    """
+'use strict'
+const get = id => document.getElementById(id)
+const statusLine = get('status')
+const controls = document.querySelectorAll('button, input')
+async function send(method, path, input) {
+  controls.forEach(control => control.disabled = true)
+  statusLine.dataset.kind = 'busy'
+  statusLine.textContent = 'Waiting for BloodSuite…'
+  get('result').textContent = method + ' ' + path + (input ? '  ' + JSON.stringify(input) : '')
+  const headers = { 'X-BloodSuite-Lab': 'store', 'Accept': 'application/json' }
+  if (input) headers['Content-Type'] = 'application/json'
+  try {
+    const response = await fetch(path, {
+      method, headers, body: JSON.stringify(input), credentials: 'omit', redirect: 'error', cache: 'no-store'
+    })
+    const body = await response.json()
+    statusLine.dataset.kind = response.ok ? 'ok' : 'error'
+    statusLine.textContent = 'HTTP ' + response.status
+    if (Number.isInteger(body.total)) get('total').textContent = '€' + body.total
+    get('result').textContent = JSON.stringify(body, null, 2)
+  } catch {
+    statusLine.dataset.kind = 'error'
+    statusLine.textContent = 'No response'
+    get('result').textContent = 'Check that this lab is still running in BloodSuite.'
+  } finally {
+    controls.forEach(control => control.disabled = false)
+  }
+}
+get('catalog').onclick = () => send('GET', '/api/v1/catalog')
+get('refresh').onclick = () => send('GET', '/api/v1/cart')
+get('reset').onclick = () => send('DELETE', '/api/v1/cart')
+for (const button of document.querySelectorAll('[data-product]')) {
+  button.onclick = () => {
+    const field = button.parentElement.querySelector('input')
+    if (!field.reportValidity() || !field.value) return
+    send('POST', '/api/v1/cart/items', { productId: Number(button.dataset.product), quantity: field.valueAsNumber })
+  }
+}
+"""
+}

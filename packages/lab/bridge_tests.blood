@@ -1,0 +1,56 @@
+namespace lab
+
+test "only one decision wins and expired tickets cannot receive a later reply" {
+    let b = Bridge.new()
+    defer Bridge.release(move b)
+    assert b.start() && !b.start()
+    let id = b.open_request(store.Draft {})
+    assert id > 0 && b.open_request(store.Draft {}) == 0
+    assert b.poll() is .Some(.Pending { id: same, .. }) && same == id
+    assert !b.respond(id + 1, store.reply(200, "{}"))
+    assert b.respond(id, store.reply(201, "first"))
+    assert !b.respond(id, store.reply(200, "second"))
+    let answer = b.await_reply(id, 50_000_000)
+    assert answer.status == 201 && answer.body == "first"
+    let next = b.open_request(store.Draft {})
+    assert next > id
+    assert b.await_reply(next, 0).status == 504
+    assert !b.respond(next, store.reply(200, "late"))
+    assert b.poll() is .Some(.Pending { .. }) && b.poll() is .Some(.Expired(_))
+    b.shutdown()
+}
+
+test "stop wakes a paused request and blocks subsequent writes" {
+    let b = Bridge.new()
+    defer Bridge.release(move b)
+    assert b.start()
+    let id = b.open_request(store.Draft {})
+    b.stop()
+    assert !b.respond(id, store.reply(200, "{}"))
+    assert b.await_reply(id, 100_000_000).status == 504
+    assert b.open_request(store.Draft {}) == 0
+    b.shutdown()
+}
+
+priv fn call_site(b: Bridge, method: http.Method, path: str, headers: str, body: str = "") -> http.Response {
+    provide { Site(b, 8123) } { http.call(method, path, headers, body) }
+}
+
+test "fixture page has a narrow same-origin boundary with no external forwarding" {
+    let b = Bridge.new()
+    defer Bridge.release(move b)
+    let host = "Host: 127.0.0.1:8123\r\n"
+    let home = call_site(b, .Get, "/", host)
+    assert home.status == 200
+    assert home.header("Cache-Control") == .Some("no-store")
+    assert home.header("Content-Security-Policy") is .Some(policy) && policy.contains("frame-ancestors 'none'")
+    assert call_site(b, .Get, "/", "Host: other.test").status == 403
+    assert call_site(b, .Get, "/api/v1/cart", host).status == 403
+    let bad = "${host}X-BloodSuite-Lab: store\r\nOrigin: https://other.test"
+    assert call_site(b, .Get, "/api/v1/cart", bad).status == 403
+    let missing = "${host}X-BloodSuite-Lab: store\r\nContent-Type: application/json"
+    assert call_site(b, .Post, "/api/v1/cart/items", missing, "{}").status == 403
+    let valid = "${missing}\r\nOrigin: http://127.0.0.1:8123"
+    assert call_site(b, .Post, "/api/v1/cart/items", valid, "{}").status == 503
+    assert call_site(b, .Get, "/api/v1/unknown", host).status == 404
+}

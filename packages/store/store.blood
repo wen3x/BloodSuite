@@ -18,13 +18,15 @@ pub struct Cart {
     priv zenith: u64 = 0
 }
 
-@derive(std.Json)
+pub fn Cart.new() -> Cart { Cart {} }
+
+@derive(std.Json, Copy)
 priv struct AddItem {
     productId: u64
     quantity: u64
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct EditItem {
     quantity: u64
 }

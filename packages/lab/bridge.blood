@@ -1,0 +1,155 @@
+/// The listener serves one built-in store. A single request waits for the UI at
+/// a time. An answer is valid only for the matching, unexpired request number.
+namespace lab
+
+pub const TIMEOUT_SECONDS: u64 = 90
+
+pub enum Event {
+    Ready(u16)
+    Pending { id: u64, draft: store.Draft }
+    Expired(u64)
+    Stopped { failed: bool }
+}
+
+struct Reply {
+    status: u16
+    body: str
+}
+
+priv struct Gate {
+    running: bool = false
+    stopping: bool = false
+    serial: u64 = 0
+    waiting: u64 = 0
+    reply: Option<Reply> = .None
+}
+
+pub struct Bridge {
+    priv starts: std.sync.Channel<u8>
+    priv signals: std.sync.Channel<u8>
+    priv events: std.sync.Channel<Event>
+    priv gate: std.sync.Mutex<Gate>
+}
+
+pub fn Bridge.new() -> Bridge {
+    Bridge {
+        starts: std.sync.Channel.new<u8>(1)
+        signals: std.sync.Channel.new<u8>(1)
+        events: std.sync.Channel.new<Event>(8)
+        gate: std.sync.Mutex.new(Gate {})
+    }
+}
+
+pub fn Bridge.start(b: Bridge) -> bool {
+    let fresh = b.gate.with { mut g =>
+        let start = !g.running
+        if start {
+            g.running = true
+            g.stopping = false
+            g.waiting = 0
+            g.reply = .None
+        }
+        start
+    }
+    if !fresh { return false }
+    let _ = b.signals.try_recv()
+    if b.starts.try_send(1) is .Ok(_) { return true }
+    b.gate.with { mut g => g.running = false }
+    false
+}
+
+pub fn Bridge.stop(b: Bridge) {
+    b.gate.with { mut g => g.stopping = true }
+    let _ = b.signals.try_send(1)
+}
+
+pub fn Bridge.shutdown(b: Bridge) {
+    b.stop()
+    std.sync.Channel.close(b.starts)
+    std.sync.Channel.close(b.events)
+    std.sync.Channel.close(b.signals)
+}
+
+pub fn Bridge.release(move b: Bridge) {
+    let Bridge { starts, signals, events, gate } = move b
+    std.sync.Channel.release(move starts)
+    std.sync.Channel.release(move signals)
+    std.sync.Channel.release(move events)
+    let _ = std.sync.Mutex.into_inner(move gate)
+}
+
+pub fn Bridge.poll(b: Bridge) -> Option<Event> {
+    match move std.sync.Channel.try_recv<Event>(b.events) {
+        .Ok(event) => .Some(move event)
+        .Err(_) => .None
+    }
+}
+
+fn Bridge.serving(b: Bridge) -> bool {
+    b.gate.with { mut g => g.running && !g.stopping }
+}
+
+fn Bridge.ready(b: Bridge, port: u16) -> bool {
+    b.events.try_send(.Ready(port)) is .Ok(_)
+}
+
+fn Bridge.open_request(b: Bridge, move draft: store.Draft) -> u64 {
+    let id = b.gate.with { mut g =>
+        if !g.running || g.stopping || g.waiting != 0 { 0u64 }
+        else {
+            g.serial += 1
+            g.waiting = g.serial
+            g.serial
+        }
+    }
+    if id == 0 { return 0 }
+    if b.events.try_send(.Pending { id, draft: move draft }) is .Ok(_) { return id }
+    b.gate.with { mut g => g.waiting = 0 }
+    0
+}
+
+/// A stopped or expired request cannot commit changes to the store.
+pub fn Bridge.respond(b: Bridge, id: u64, response: wire.Response) -> bool {
+    if id == 0 || response.status < 200 || response.status > 599 { return false }
+    let .Some(text) = response.body.content else { return false }
+    let accepted = b.gate.with { mut g =>
+        if g.stopping || g.waiting != id || g.reply is .Some(_) { false }
+        else {
+            g.reply = .Some(Reply { status: response.status.to_u16(), body: text.clone() })
+            let _ = b.signals.try_send(1)
+            true
+        }
+    }
+    accepted
+}
+
+fn Bridge.await_reply(b: Bridge, id: u64, timeout_ns: u64) -> Reply {
+    let _ = b.signals.recv_timeout(timeout_ns)
+    let answer = b.gate.with { mut g =>
+        let reply = g.reply.clone()
+        g.reply = .None
+        g.waiting = 0
+        // A decision may race the timer between recv_timeout and taking the lock.
+        let _ = b.signals.try_recv()
+        move reply
+    }
+    match move answer {
+        .Some(reply) => move reply
+        .None => {
+            if b.serving() { let _ = b.events.try_send(.Expired(id)) }
+            Reply { status: 504, body: r#"{"error":"Store request expired"}"# }
+        }
+    }
+}
+
+pub fn Bridge.run(b: Bridge) needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    while (try b.starts.recv()) is .Ok(_) {
+        let failed = b.serving() && !serve(b)
+        b.gate.with { mut g =>
+            g.running = false
+            g.waiting = 0
+            g.reply = .None
+        }
+        if b.events.send(.Stopped { failed }) is .Err(_) { break }
+    }
+}

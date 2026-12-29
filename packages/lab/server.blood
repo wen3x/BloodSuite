@@ -1,0 +1,80 @@
+/// The fixture binds to an ephemeral IPv4 loopback port only. It has no
+/// upstream, URL forwarding, cookies, or access to personal browser sessions.
+namespace lab
+
+priv fn asset(media: str, move body: str) -> http.Response {
+    http.Response.ok(move body)
+        .with_content_type(media)
+        .with_header("Cache-Control", "no-store")
+        .with_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Referrer-Policy", "no-referrer")
+}
+
+priv fn json(code: u16, move message: str) -> http.Response {
+    http.Response.text(code, move message).with_content_type("application/json").with_header("Cache-Control", "no-store")
+}
+
+priv fn permitted(req: http.Request, host: str) -> bool {
+    if req.header("X-BloodSuite-Lab") != .Some("store") { return false }
+    if req.header("Sec-Fetch-Site") is .Some(site) && site != "same-origin" { return false }
+    let origin = req.header("Origin")
+    if origin is .Some(value) && value != "http://$host" { return false }
+    if req.method() != .Get && origin is .None { return false }
+    if req.method() == .Post || req.method() == .Patch {
+        if req.header("Content-Type") != .Some("application/json") { return false }
+    }
+    req.query().len == 0
+}
+
+layer Site(bridge: Bridge, port: u16): http.App {
+    fn routes(mut routes: http.RouterBuilder) fails { http.RouteConflict } {
+        routes.add(.Get, "/", 1)?
+        routes.add(.Get, "/style.css", 2)?
+        routes.add(.Get, "/app.js", 3)?
+        routes.add(.Get, "/api/v1/catalog", 4)?
+        routes.add(.Get, "/api/v1/products/{id}", 5)?
+        routes.add(.Get, "/api/v1/cart", 6)?
+        routes.add(.Delete, "/api/v1/cart", 7)?
+        routes.add(.Post, "/api/v1/cart/items", 8)?
+        routes.add(.Patch, "/api/v1/cart/items/{id}", 9)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let host = "127.0.0.1:$port"
+        if req.header("Host") != .Some(host.clone()) { return http.Response.status(403) }
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        match req.route_id() {
+            1 => return asset("text/html; charset=utf-8", page())
+            2 => return asset("text/css; charset=utf-8", style())
+            3 => return asset("text/javascript; charset=utf-8", script())
+            _ => ()
+        }
+        if !permitted(req, host) { return http.Response.status(403) }
+        let .Ok(target) = try std.bytes.to_str(req.path()) else { return http.Response.status(400) }
+        let .Ok(body) = try std.bytes.to_str(req.body_bytes()) else { return http.Response.status(400) }
+        let draft = store.Draft { method: http.method_name(req.method()), target: move target, body: move body }
+        if draft.issue() != "" { return http.Response.status(400) }
+        let id = bridge.open_request(move draft)
+        if id == 0 { return json(503, r#"{"error":"Store is busy"}"#) }
+        let Reply { status, body: text } = bridge.await_reply(id, TIMEOUT_SECONDS * 1_000_000_000)
+        json(status, move text)
+    }
+}
+
+fn serve(bridge: Bridge) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let listener = try { http.listen(0)? } catch { std.sys.IoError { .. } => return false }
+    defer { std.sys.Net.close(move listener) ?? () }
+    let .Ok(port) = try std.sys.Net.local_port(listener) else { return false }
+    let options = http.ServeOptions {
+        max_conns: 8, tick_ms: .Some(50), drain_ms: 100
+        config: http.Config { max_body: store.MAX_BODY, idle_ms: 10_000, max_requests: 20 }
+    }
+    if !bridge.ready(port) { return false }
+    provide { Site(bridge, port) } {
+        let result: Option<()> = try http.serve_on(listener, options, |_| {
+            if bridge.serving() { http.TickAction.Continue } else { http.TickAction.Stop }
+        })
+        result is .Some(_)
+    }
+}

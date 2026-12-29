@@ -1,0 +1,54 @@
+namespace lab
+
+priv fn next_event(b: Bridge) -> Option<Event> needs { std.sys.Clock } {
+    for _ in 0..400 {
+        if b.poll() is .Some(ev) { return .Some(ev.clone()) }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    .None
+}
+
+priv fn round_trip(b: Bridge, port: u16) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), port)
+    let fd = try { std.sys.Net.connect(addr, .None)? } catch { std.sys.IoError { .. } => return false }
+    defer { std.sys.Net.close(move fd) ?? () }
+    let body = r#"{"productId":18,"quantity":2}"#
+    let host = "127.0.0.1:$port"
+    let req = "POST /api/v1/cart/items HTTP/1.1\r\nHost: $host\r\nOrigin: http://$host\r\nX-BloodSuite-Lab: store\r\nContent-Type: application/json\r\nContent-Length: ${body.len}\r\nConnection: close\r\n\r\n$body"
+    if (try std.sys.Net.send(fd, req)) is .Err(_) { return false }
+    let .Some(.Pending { id, draft }) = next_event(b) else { return false }
+    if draft != (store.Draft {}) || !((try std.sys.Net.readable(fd)) is .Ok(0)) { return false }
+    let edit = draft.clone()
+    edit.body = r#"{"productId":18,"quantity":3}"#
+    let cart = store.Cart.new()
+    let response = cart.apply(edit)
+    if !b.respond(id, response) { return false }
+    let bytes = std.bytes.Bytes.with_capacity(4096)
+    for _ in 0..400 {
+        let .Ok(n) = try std.sys.Net.readable(fd) else { return false }
+        if n == 0 { std.sys.Clock.sleep(std.time.millis(5)); continue }
+        if (try std.sys.Net.recv_upto(fd, mut bytes, n)) is .Err(_) { return false }
+        let text = std.bytes.to_str(bytes.view_of()) ?? ""
+        if text.starts_with("HTTP/1.1 201") && text.contains("\"total\":147") { return true }
+    }
+    false
+}
+
+test "loopback listener waits for an edited cart before replying and restarts" {
+    provide { std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.tasks.PoolTasks } {
+        let b = Bridge.new()
+        defer Bridge.release(move b)
+        let success = scope {
+            let server = fork { b.run() }
+            let started = b.start()
+            let applied = if started && next_event(b) is .Some(.Ready(port)) { round_trip(b, port) } else { false }
+            b.stop()
+            let stopped = next_event(b) is .Some(.Stopped { failed: false })
+            let restarted = stopped && b.start() && next_event(b) is .Some(.Ready(_))
+            b.shutdown()
+            std.tasks.Task.join_ok(move server)
+            applied && restarted
+        }
+        assert success
+    }
+}
