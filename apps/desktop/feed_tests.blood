@@ -1,0 +1,70 @@
+namespace desktop
+
+test "inspect streams with the keyboard and send the source selection back to History" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed } {
+        let scene = ui.Scene.open<Msg>(512, 820.0, 560.0)
+        let shell = ui.Window.headless(.Dark)
+        let s = State { page: .History, archive: example_archive() }
+        let ctrl = ui.Mods { cmd: true }
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        scene.input_with(mut s, .Key { key: .Char { ch: 54 }, mods: ctrl }, draw,
+            |mut state, move msg, move cmds| { update(mut state, move msg, move cmds, 0) })
+        assert s.page == .Streams && s.archive.feed.source() == .Some(10)
+        assert s.archive.feed.ids.len() == 6 && s.archive.feed.preview.contains("subscribe")
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        scene.input_with(mut s, .Key { key: .Char { ch: 102 }, mods: ctrl }, draw,
+            |mut state, move msg, move cmds| { update(mut state, move msg, move cmds, 0) })
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        assert scene.focused() == ui.key("workspace").child("streams").child("tools").child("query")
+        let _ = update(mut s, .Feed(.Search("binary")), ui.Cmds.new<Msg>(), 0)
+        assert s.archive.feed.ids == [3u64] && s.archive.feed.preview.contains("Binary")
+        let _ = update(mut s, .Feed(.Mode(.Hex)), ui.Cmds.new<Msg>(), 0)
+        assert s.archive.feed.preview == "01 02 ff 05"
+        let _ = update(mut s, .Feed(.Search("")), ui.Cmds.new<Msg>(), 0)
+        assert s.archive.feed.current() == .Some(3)
+        let _ = update(mut s, .Feed(.Filter(.Some(.Sent))), ui.Cmds.new<Msg>(), 0)
+        assert s.archive.feed.ids == [0u64, 4u64]
+        let _ = update(mut s, .Feed(.Channel(true)), ui.Cmds.new<Msg>(), 0)
+        assert s.archive.feed.source() == .Some(11) && s.archive.feed.mode == .Pretty
+        assert s.archive.feed.preview.contains("queued") && s.archive.feed.filter is .None
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let _ = update(mut s, .Feed(.Travel { direction: .Last, size: 5 }), ui.Cmds.new<Msg>(), 0)
+        assert s.archive.feed.preview == "Ready for pickup"
+        let _ = update(mut s, .Feed(.History), ui.Cmds.new<Msg>(), 0)
+        assert s.page == .History && s.archive.selected == .Some(11)
+        s.go(.Streams)
+        assert s.archive.feed.current() == .Some(2)
+    }
+}
+
+test "source navigation handles hidden records and never displays stale messages after a log swap" {
+    let a = example_archive()
+    a.query = "websocket"
+    a.refresh()
+    a.open_feed(true)
+    assert a.feed.source() == .Some(10) && a.ids == [10u64]
+    a.show_source(10)
+    assert a.query == "websocket"
+    a.show_source(11)
+    assert a.query == "" && a.selected == .Some(11)
+    a.open_feed(true)
+    assert a.feed.source() == .Some(11)
+    let s = State { page: .Streams, archive: move a }
+    s.show_lab(true)
+    s.archive.open_feed(false)
+    assert s.archive.feed.source() is .None && s.archive.feed.preview == ""
+    s.show_lab(false)
+    assert s.archive.feed.source() == .Some(11)
+}
+
+test "no matching messages clear the payload and preserve the archive index" {
+    let s = State { page: .History, archive: example_archive() }
+    s.go(.Streams)
+    provide { ui.WindowHost } {
+        let cmds = ui.Cmds.new<Msg>()
+        s.feed_action(.Search("missing message"), 0, mut cmds)
+        s.feed_action(.Travel { direction: .PageDown, size: 7 }, 0, mut cmds)
+        assert s.archive.feed.preview == "" && s.archive.feed.current() is .None
+        assert s.archive.selected == .Some(2)
+    }
+}

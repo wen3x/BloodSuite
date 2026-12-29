@@ -14,8 +14,26 @@ test "switching selection resets header reveal, clearing a filter clears stale p
     assert a.first == 0
 }
 
+// Fixed size and sort order for paging tests. Keep the example session free
+// to grow as new protocol inspectors are added.
+priv fn navigation_archive() -> Archive {
+    let records: Vec<wire.Exchange> = []
+    for i in 0..10u64 {
+        let status = if i == 3 || i == 7 { 404u64 } else { 200u64 }
+        let path = if i == 8 { "/cart" } else { "/items/$i" }
+        records.push(wire.Exchange {
+            request: wire.Request { method: "GET", url: "http://localhost$path" }
+            response: wire.Response { status }
+            duration_ms: if i == 6 { 1.0 } else { 10.0 + i.to_f64() }
+        })
+    }
+    let a = Archive.from_log("Navigation", move records)
+    a.focus_row(2)
+    move a
+}
+
 test "selection uses original ids across sorting, pagination and mark changes" {
-    let a = example_archive()
+    let a = navigation_archive()
     a.mark()
     a.sort(.Duration)
     assert a.selected == .Some(2) && a.ids[a.cursor] == 2
@@ -41,7 +59,7 @@ test "opens only bounded HAR files and reports bad input without exposing file c
 }
 
 test "navigation clamps at boundaries, survives resize and follows filtered order" {
-    let a = example_archive()
+    let a = navigation_archive()
     a.travel(10, .Last)
     assert a.cursor == 9 && a.start(10) == 0 && a.start(5) == 5
     a.travel(5, .Down)
@@ -61,7 +79,7 @@ test "navigation clamps at boundaries, survives resize and follows filtered orde
 }
 
 test "mouse wheel preserves selection until click or keyboard travel" {
-    let a = example_archive()
+    let a = navigation_archive()
     a.scroll_rows(5, 12.0, true)
     assert a.start(5) == 0
     a.scroll_rows(5, 18.0, true)
@@ -82,7 +100,7 @@ test "mouse wheel preserves selection until click or keyboard travel" {
 }
 
 test "pager uses the scrolled viewport when selection is out of sight" {
-    let a = example_archive()
+    let a = navigation_archive()
     a.travel(3, .Last)
     a.scroll_rows(3, -300.0, true)
     assert a.start(3) == 0 && a.cursor == 9

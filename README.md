@@ -8,7 +8,21 @@ A native Linux workspace for inspecting HTTP exchanges and debugging your own ap
 
 ![BloodSuite showing a synthetic local store exchange](docs/images/history.png)
 
-## Try a live request
+## Try the workspace
+
+After building, run `build/bloodsuite --demo` for a synthetic Store API session or `build/bloodsuite path/to/archive.har` to open a local HAR 1.2 log. Use **Ctrl+O** to browse folders or enter a path, **Ctrl+K** for commands, **Ctrl+,** for settings and **Ctrl+Q** to quit.
+
+Filter and sort the history, mark a record or add a temporary note, then switch between raw, formatted, headers and hexadecimal previews. Use **Ctrl+F** to filter, **Esc** to leave the field and **Ctrl+M** to toggle a mark. Arrow keys, Home, End and Page Up/Down navigate the filtered list. Scroll without changing the selection and click its number to return. **Ctrl+1**, **Ctrl+2** and **Ctrl+3** open Home, History and Decoder. The decoder handles UTF-8 text with Base64, hexadecimal or percent encoding. Sessions and notes are in memory. A successful import replaces the current log. Imports opened from the file browser run in the background. **Cancel import** keeps the path for another attempt. **Esc** returns to the previous tool. Errors and cancellations preserve the existing log. Files passed at launch load before the window opens.
+
+Use **Ctrl+I** in History for [connection details and timing](docs/guides/http-details.md). Sort by **Protocol**, search for `h2` to find HTTP/2 exchanges, or inspect individual phases and pseudo-headers.
+
+For [WebSocket messages and server-sent events](docs/guides/streams.md), press **Ctrl+6**. Switch conversations with **Ctrl+Page Up** and **Ctrl+Page Down**, search their contents and inspect binary frames in Hex. The demo includes one conversation of each type.
+
+Drag the divider between Request and Response to adjust the inspector. Theme and divider changes persist in `$XDG_CONFIG_HOME/bloodsuite/preferences.db` or `~/.config/bloodsuite/preferences.db`. The app creates this database only after you change a preference.
+
+File inspection and the decoder work offline. Imports are limited to 64 MiB, 100,000 entries and 500,000 headers. Raw views reconstruct the recorded fields, they are not byte-exact network captures. Common sensitive headers and URL parameters are hidden by default. **Bodies, paths and custom headers may still contain secrets.** Inspect the preview before copying it. Do not share real logs in issues.
+
+## Try a live request in the browser lab
 
 Open **Intercept** with **Ctrl+4**, choose **Start browser lab** and open the copied URL in a browser on the same machine. Add two Orbit lamps, change the quantity to three in BloodSuite, then press **Ctrl+Enter**. A fresh cart will show €147. You can also cancel the request, change the pause rule or inspect the before and after versions in History.
 
@@ -21,18 +35,6 @@ Press **Ctrl+R** on a History record or a paused request to copy it into [Repeat
 Each tab uses a private in-memory copy of the example Store API. No request goes to the host named in the original record. Only the method, path and UTF-8 body are carried over. A paused request still needs a decision in Intercept.
 
 Use **Ctrl+H** for [HTTP/2 in Repeater](docs/guides/http2.md). Send a request and toggle **Frames** with **Ctrl+I** to inspect the stream. Multiple tabs can share a connection while retaining independent drafts and carts.
-
-## Try the workspace
-
-After building, run `build/bloodsuite --demo` for a synthetic Store API session or `build/bloodsuite path/to/archive.har` to open a local HAR 1.2 log. Use **Ctrl+O** to browse folders or enter a path, **Ctrl+K** for commands, **Ctrl+,** for settings and **Ctrl+Q** to quit.
-
-Filter and sort the history, mark a record or add a temporary note, then switch between raw, formatted, headers and hexadecimal previews. Use **Ctrl+F** to filter, **Esc** to leave the field and **Ctrl+M** to toggle a mark. Arrow keys, Home, End and Page Up/Down navigate the filtered list. Scroll without changing the selection and click its number to return. **Ctrl+1**, **Ctrl+2** and **Ctrl+3** open Home, History and Decoder. The decoder handles UTF-8 text with Base64, hexadecimal or percent encoding. Sessions and notes are in memory. A successful import replaces the current log. Imports opened from the file browser run in the background. **Cancel import** keeps the path for another attempt. **Esc** returns to the previous tool. Errors and cancellations preserve the existing log. Files passed at launch load before the window opens.
-
-Use **Ctrl+I** in History for [connection details and timing](docs/guides/http-details.md). Sort by **Protocol**, search for `h2` to find HTTP/2 exchanges, or inspect individual phases and pseudo-headers.
-
-Drag the divider between Request and Response to adjust the inspector. Theme and divider changes persist in `$XDG_CONFIG_HOME/bloodsuite/preferences.db` or `~/.config/bloodsuite/preferences.db`. The app creates this database only after you change a preference.
-
-File inspection and the decoder work offline. Imports are limited to 64 MiB, 100,000 entries and 500,000 headers. Raw views reconstruct the recorded fields, they are not byte-exact network captures. Common sensitive headers and URL parameters are hidden by default. **Bodies, paths and custom headers may still contain secrets.** Inspect the preview before copying it. Do not share real logs in issues.
 
 ## Validate a local archive
 

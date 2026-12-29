@@ -1,7 +1,7 @@
 namespace desktop
 
 priv fn status_color(code: u64, p: Palette) -> ui.Color {
-    match code / 100 { 2 => p.green, 3 => p.blue, 4 => p.amber, _ => p.accent }
+    match code / 100 { 1 | 3 => p.blue, 2 => p.green, 4 => p.amber, _ => p.accent }
 }
 
 priv fn method_color(method: str, p: Palette) -> ui.Color {
@@ -86,7 +86,7 @@ priv fn table_head(mut v: ui.View<Msg>, p: Palette, order: history.Order, c: Tab
     }
 }
 
-priv fn cell(mut v: ui.View<Msg>, key: str, value: str, width: ui.Sizing, ink: ui.Color) {
+fn cell(mut v: ui.View<Msg>, key: str, value: str, width: ui.Sizing, ink: ui.Color) {
     v.text_box(key, value, width, .Hug, v.style(type_style(ink, 12.5, ui.FACE_MONO)))
 }
 
@@ -107,7 +107,9 @@ priv fn table_row(mut v: ui.View<Msg>, p: Palette, a: Archive, pos: u64, c: Tabl
         cell(mut v, "id", "${id + 1}$flag", .Fixed(62.0), if chosen { p.accent } else { p.dim })
         cell(mut v, "method", cell_text(method, c.method), .Fixed(c.method), method_color(method, p))
         cell(mut v, "host", cell_text(row.route.host, c.host), .Fixed(c.host), p.dim)
-        cell(mut v, "path", cell_text(row.route.path, c.path), .Fill, p.text)
+        let prefix = match row.record.events.kind { .WebSocket => "WS  ", .Sse => "SSE  ", .Plain => "" }
+        let path = "${prefix}${history.clip(row.route.path, 205)}"
+        cell(mut v, "path", cell_text(path, c.path), .Fill, if prefix == "" { p.text } else { p.blue })
         cell(mut v, "protocol", row.protocol.label(), .Fixed(c.protocol), p.dim)
         cell(mut v, "status", if code == 0 { "—" } else { "$code" }, .Fixed(c.status), status_color(code, p))
         cell(mut v, "time", duration_label(time), .Fixed(94.0), p.dim)
@@ -212,7 +214,11 @@ fn history_view(s: State, mut v: ui.View<Msg>, p: Palette) {
                 field(mut v, "note", "Add a note", a.rows[id].note, p, |move text| { Msg.Note(move text) })
                 v.on_key(.Enter, ui.Mods {}, .LeaveField)
                 button(mut v, "details", if width < 1000.0 { "Details" } else { "Details  Ctrl I" }, p, if a.panel == .Details { .Active } else { .Normal }, .Details)
-                button(mut v, "repeat", if width < 1000.0 { "Repeat" } else { "Repeater  Ctrl R" }, p, .Normal, .Repeat(.FromArchive))
+                if a.rows[id].record.events.kind != .Plain {
+                    button(mut v, "stream", if width < 1000.0 { "Stream" } else { "Stream  Ctrl 6" }, p, .Normal, .Go(.Streams))
+                } else {
+                    button(mut v, "repeat", if width < 1000.0 { "Repeat" } else { "Repeater  Ctrl R" }, p, .Normal, .Repeat(.FromArchive))
+                }
                 button(mut v, "reveal", if a.reveal { "Mask fields" } else { "Reveal fields" }, p, if a.reveal { .Active } else { .Muted }, .Reveal)
             } else { v.space() }
             button(mut v, "clear", "Close log", p, .Muted, .Clear)

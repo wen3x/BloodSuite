@@ -56,9 +56,10 @@ test "primary O opens the file view, Escape returns to the previous tool" {
 test "failed imports leave the current session intact" {
     provide { std.sys.MemFs } {
         let s = State { archive: example_archive(), path: "not-an-archive.har" }
+        let count = s.archive.rows.len()
         s.open()
         assert s.page == .Open && s.error != ""
-        assert s.archive.selected == .Some(2) && s.archive.rows.len() == 10
+        assert s.archive.selected == .Some(2) && s.archive.rows.len() == count
     }
 }
 

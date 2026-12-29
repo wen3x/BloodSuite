@@ -6,6 +6,7 @@ enum Panel { Messages, Details }
 struct Archive {
     name: str = ""
     rows: Vec<history.Row> = []
+    feed: Feed = Feed {}
     ids: Vec<u64> = []
     query: str = ""
     filter: history.Filter = .All

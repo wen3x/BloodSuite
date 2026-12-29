@@ -1,0 +1,184 @@
+namespace desktop
+
+priv fn feed_keys(mut v: ui.View<Msg>, size: u64) {
+    let plain = ui.Mods {}
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Char { ch: 102 }, ctrl, .Feed(.Find))
+    v.key(.Escape, plain, .LeaveField)
+    v.key(.Up, plain, .Feed(.Travel { direction: .Up, size }))
+    v.key(.Down, plain, .Feed(.Travel { direction: .Down, size }))
+    v.key(.Home, plain, .Feed(.Travel { direction: .First, size }))
+    v.key(.End, plain, .Feed(.Travel { direction: .Last, size }))
+    v.key(.PageUp, plain, .Feed(.Travel { direction: .PageUp, size }))
+    v.key(.PageDown, plain, .Feed(.Travel { direction: .PageDown, size }))
+    v.key(.PageUp, ctrl, .Feed(.Channel(false)))
+    v.key(.PageDown, ctrl, .Feed(.Channel(true)))
+}
+
+priv fn feed_header(mut v: ui.View<Msg>, p: Palette, f: Feed, row: history.Row, id: u64, width: f32) {
+    let captured = row.record.events
+    v.row("heading", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(15.0, 10.0) }) { mut v =>
+        if f.channel > 0 { button(mut v, "prev", "‹", p, .Normal, .Feed(.Channel(false))) }
+        label(mut v, "which", "${f.channel + 1} / ${f.sources.len()}", p.dim, 13.0, ui.FACE_MONO)
+        if f.channel + 1 < f.sources.len() { button(mut v, "next", "›", p, .Normal, .Feed(.Channel(true))) }
+        v.spacer("gap", .Fixed(5.0), .Hug)
+        label(mut v, "type", captured.kind.label(), p.accent, 15.0, ui.FACE_SEMIBOLD)
+        let route = "${history.clip(row.route.host, 70)}${history.clip(row.route.path, 110)}"
+        label(mut v, "route", cell_text(route, width - 520.0), p.text, 13.0, ui.FACE_MONO)
+        v.space()
+        button(mut v, "source", "History #${id + 1}", p, .Normal, .Feed(.History))
+    }
+    rule(mut v, "headingRule", p)
+    v.row("tools", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(15.0, 10.0), style: surface(mut v, p.surface) }) { mut v =>
+        field(mut v, "query", "Find a message, event name or ID   Ctrl F", f.query, p, |move text| { Msg.Feed(.Search(move text)) })
+        v.on_key(.Enter, ui.Mods {}, .LeaveField)
+        if captured.kind == .WebSocket {
+            button(mut v, "all", "All", p, if f.filter is .None { .Active } else { .Muted }, .Feed(.Filter(.None)))
+            button(mut v, "sent", "Sent", p, if f.filter == .Some(.Sent) { .Active } else { .Muted }, .Feed(.Filter(.Some(.Sent))))
+            button(mut v, "received", "Received", p, if f.filter == .Some(.Received) { .Active } else { .Muted }, .Feed(.Filter(.Some(.Received))))
+        }
+        label(mut v, "matches", "${f.ids.len()} of ${captured.items.len()}", p.dim, 12.0, ui.FACE_MONO)
+    }
+}
+
+priv fn feed_item(mut v: ui.View<Msg>, p: Palette, item: events.Message, pos: u64, selected: bool, width: f32) {
+    let style = v.style(ui.Style {
+        bg: .Some(if selected { p.tint } else { p.base })
+        hover_bg: .Some(if selected { p.tint } else { p.raised })
+        clip_children: true
+    })
+    v.row_ix(pos, ui.Box { h: .Fixed(36.0), align: .Center, pad: ui.Insets.xy(15.0, 0.0), gap: 9.0, style }) { mut v =>
+        let ink = if item.direction == .Sent { p.blue } else { p.green }
+        let arrow = match item.direction { .Sent => "→", .Received => "←", .Unknown => "·" }
+        cell(mut v, "number", "${item.number}", .Fixed(60.0), if selected { p.accent } else { p.dim })
+        cell(mut v, "direction", arrow, .Fixed(20.0), ink)
+        cell(mut v, "type", cell_text(item.name, 100.0), .Fixed(100.0), ink)
+        let text = if item.data == "" { "Empty" } else { cell_text(item.data, width - 255.0) }
+        cell(mut v, "data", text, .Fill, p.text)
+    }
+    v.on_click(.Feed(.Focus(pos)))
+}
+
+priv fn empty_reason(c: events.Capture) -> str {
+    match c.issue {
+        .Missing => "No messages recorded by the exporter."
+        .Encoding => "Unable to decode this event stream."
+        .Schema => "Unsupported WebSocket message format."
+        .None => if c.items.len() == 0 { "No complete messages." } else { "No matching messages." }
+    }
+}
+
+priv fn feed_list(mut v: ui.View<Msg>, p: Palette, captured: events.Capture, f: Feed, width: f32, size: u64) {
+    let first = f.cursor / size * size
+    let count = f.ids.len()
+    let last = if first + size < count { first + size } else { count }
+    v.col("list", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(37.0), pad: ui.Insets.xy(15.0, 0.0), align: .Center, gap: 9.0 }) { mut v =>
+            cell(mut v, "id", "#", .Fixed(60.0), p.dim)
+            cell(mut v, "flow", "", .Fixed(20.0), p.dim)
+            cell(mut v, "type", "Type", .Fixed(100.0), p.dim)
+            cell(mut v, "payload", "Payload", .Fill, p.dim)
+        }
+        rule(mut v, "headRule", p)
+        v.col("rows", ui.Box { h: .Fill }) { mut v =>
+            for i in first..last { feed_item(mut v, p, captured.items[f.ids[i]], i, f.cursor == i, width) }
+            if count == 0 {
+                v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    label(mut v, "why", empty_reason(captured), p.dim, 14.0, ui.FACE_REGULAR)
+                }
+            }
+        }
+        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+            if ev.kind is .Wheel { dy, .. } && dy != 0.0 {
+                let direction = if dy > 0.0 { Travel.Down } else { Travel.Up }
+                .Send(.Feed(.Travel { direction, size }))
+            } else { .Pass }
+        }
+        rule(mut v, "footRule", p)
+        v.row("foot", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(15.0, 8.0) }) { mut v =>
+            if count > 0 { label(mut v, "range", "${first + 1}–$last", p.dim, 13.0, ui.FACE_MONO) }
+            if first > 0 { button(mut v, "prev", "‹", p, .Normal, .Feed(.Travel { size, direction: .PageUp })) }
+            if last < count { button(mut v, "next", "›", p, .Normal, .Feed(.Travel { size, direction: .PageDown })) }
+            v.space()
+            if captured.evicted > 0 { label(mut v, "earlier", "${captured.evicted} evicted", p.amber, 12.0, ui.FACE_REGULAR) }
+            if captured.skipped > 0 { label(mut v, "skipped", "${captured.skipped} skipped", p.amber, 12.0, ui.FACE_REGULAR) }
+            if captured.incomplete { label(mut v, "tail", "Partial tail", p.amber, 12.0, ui.FACE_REGULAR) }
+        }
+    }
+}
+
+priv fn feed_metadata(item: events.Message, kind: events.Kind) -> str {
+    if kind == .Sse {
+        let id = if item.id == "" { "—" } else { cell_text(item.id, 140.0) }
+        let retry = match item.retry_ms { .Some(ms) => "    Retry ${ms} ms", .None => "" }
+        return "ID $id$retry"
+    }
+    let name = match item.direction { .Sent => "Sent", .Received => "Received", .Unknown => "Unknown" }
+    let code = match item.opcode { .Some(n) => "    Opcode $n", .None => "" }
+    let time = if item.time_s < 0.0 { "" } else { "    ${item.time_s} s" }
+    "$name$code$time"
+}
+
+priv fn feed_message(mut v: ui.View<Msg>, p: Palette, captured: events.Capture, f: Feed, width: f32) {
+    let .Some(i) = f.current() else { v.space(); return }
+    let item = captured.items[i]
+    v.col("message", ui.Box { w: .Fill, h: .Fill, style: surface(mut v, p.surface) }) { mut v =>
+        v.row("header", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
+            label(mut v, "name", cell_text(item.name, width - 230.0), p.text, 16.0, ui.FACE_SEMIBOLD)
+            label(mut v, "id", "#${item.number}", p.dim, 13.0, ui.FACE_MONO)
+            v.space()
+            button(mut v, "copy", "Copy", p, .Normal, .Feed(.Copy))
+        }
+        v.row("meta", ui.Box { pad: ui.Insets.xy(16.0, 2.0) }) { mut v =>
+            v.text_box("values", feed_metadata(item, captured.kind), .Fill, .Hug, v.style(type_style(p.dim, 12.0, ui.FACE_MONO)))
+        }
+        v.row("modes", ui.Box { gap: 3.0, align: .Center, pad: ui.Insets.xy(12.0, 9.0) }) { mut v =>
+            for mode in [history.ViewMode.Pretty, history.ViewMode.Raw, history.ViewMode.Hex] {
+                let label = match mode { .Pretty => "Pretty", .Raw => "Raw", _ => "Hex" }
+                button(mut v, label, label, p, if f.mode == mode { .Active } else { .Muted }, .Feed(.Mode(mode)))
+            }
+            v.space()
+            let unit = if item.base64 { "B Base64" } else { "B" }
+            label(mut v, "size", "${item.data.len} $unit", p.dim, 12.0, ui.FACE_MONO)
+        }
+        rule(mut v, "divider", p)
+        if f.preview == "" {
+            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                label(mut v, "note", "Empty payload", p.dim, 14.0, ui.FACE_REGULAR)
+            }
+        } else {
+            v.scroll("body", ui.Box { h: .Fill, pad: ui.Insets.all(16.0), style: surface(mut v, p.base) }) { mut v =>
+                v.text_box("text", f.preview, .Fill, .Hug, v.style(type_style(p.text, 13.0, ui.FACE_MONO)))
+            }
+        }
+    }
+}
+
+fn feed_view(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let a = s.archive
+    let f = a.feed
+    let .Some(id) = f.source() else {
+        v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 15.0 }) { mut v =>
+            label(mut v, "title", "No streams in this history", p.text, 24.0, ui.FACE_SEMIBOLD)
+            label(mut v, "desc", "Open a HAR with WebSocket messages or server-sent events.", p.dim, 14.0, ui.FACE_REGULAR)
+            button(mut v, "open", "Open HAR file", p, .Primary, .Go(.Open))
+            if a.name == "" { button(mut v, "example", "Explore example", p, .Plain, .FeedExample) }
+            if s.alternate.name != "" { button(mut v, "switch", "Switch log", p, .Normal, .FeedSwitch) }
+        }
+        return
+    }
+    let row = a.rows[id]
+    let width = v.width()
+    let size = std.f32.clamp(std.f32.floor((v.height() - 288.0) / 36.0), 4.0, 60.0).to_u64()
+    feed_keys(mut v, size)
+    v.col("streams", ui.Box { h: .Fill }) { mut v =>
+        feed_header(mut v, p, f, row, id, width)
+        rule(mut v, "toolsRule", p)
+        v.row("panes", ui.Box { h: .Fill }) { mut v =>
+            let half = (width - 1.0) / 2.0
+            feed_list(mut v, p, row.record.events, f, half, size)
+            v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fill, style: surface(mut v, p.line) })
+            feed_message(mut v, p, row.record.events, f, half)
+        }
+    }
+}

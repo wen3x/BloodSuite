@@ -68,6 +68,46 @@ fn example_log() -> Vec<wire.Exchange> {
         sample("GET", "/api/v1/catalog", 304, 9.0, "", ""),
         sample("POST", "/api/v1/cart/discount", 422, 36.0, r#"{"code":"SUMMER"}"#, r#"{"error":"Expired discount"}"#),
         sample("DELETE", "/api/v1/cart/items/914", 204, 19.0, "", ""),
-        sample("GET", "/api/v1/cart", 200, 25.0, "", r#"{"items":[],"total":0}"#)
+        sample("GET", "/api/v1/cart", 200, 25.0, "", r#"{"items":[],"total":0}"#),
+        demo_socket(),
+        demo_sse()
     ]
+}
+
+priv fn demo_socket() -> wire.Exchange {
+    let log = events.Log.new(.WebSocket)
+    log.push(events.socket(.Sent, .Some(1), 1740823205.0, r#"{"subscribe":"inventory","productId":18}"#))
+    log.push(events.socket(.Received, .Some(1), 1740823205.01, r#"{"type":"ready","sequence":1}"#))
+    log.push(events.socket(.Received, .Some(1), 1740823205.13, r#"{"type":"stock","productId":18,"available":5}"#))
+    log.push(events.socket(.Received, .Some(2), 1740823205.32, "AQL/BQ=="))
+    log.push(events.socket(.Sent, .Some(9), 1740823206.5, ""))
+    log.push(events.socket(.Received, .Some(10), 1740823206.52, ""))
+    wire.Exchange {
+        request: wire.Request {
+            method: "GET", url: "wss://localhost:4000/live", protocol: "HTTP/1.1"
+            headers: [wire.Header { name: "Upgrade", value: "websocket" }]
+        }
+        response: wire.Response { status: 101, reason: "Switching Protocols", protocol: "HTTP/1.1" }
+        events: events.Log.freeze(move log)
+    }
+}
+
+priv fn demo_sse() -> wire.Exchange {
+    let raw = "retry: 3000\nid: 221\nevent: update\ndata: {\"state\":\"queued\"}\n\n: heartbeat\n\nid: 222\nevent: update\ndata: {\"state\":\ndata: \"confirmed\"}\n\nid: 223\nevent: complete\ndata: Ready for pickup\n\n"
+    let log = events.Log.new(.Sse)
+    let p = events.Sse.new()
+    p.feed(raw, mut log)
+    p.end(mut log)
+    wire.Exchange {
+        request: wire.Request {
+            method: "GET", url: "https://localhost:4000/events", protocol: "HTTP/1.1"
+            headers: [wire.Header { name: "Accept", value: "text/event-stream" }]
+        }
+        response: wire.Response {
+            status: 200, reason: "OK", protocol: "HTTP/1.1"
+            headers: [wire.Header { name: "Content-Type", value: "text/event-stream" }]
+            body: wire.Body { mime: "text/event-stream", content: .Some(move raw) }
+        }
+        events: events.Log.freeze(move log)
+    }
 }

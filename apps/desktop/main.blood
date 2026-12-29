@@ -1,12 +1,15 @@
 namespace desktop
 
 @derive(Copy, Eq)
-enum Page { Home, History, Open, Decoder, Commands, Settings, Intercept, Repeater }
+enum Page { Home, History, Open, Decoder, Commands, Settings, Intercept, Repeater, Streams }
 
 enum Msg {
     Go(Page)
     Lab(LabAction)
     Repeat(RepeatAction)
+    Feed(FeedAction)
+    FeedExample
+    FeedSwitch
     SwitchLog
     Close
     Back
@@ -78,7 +81,8 @@ struct State {
 }
 
 fn State.go(mut s: State, page: Page) {
-    if s.page == .History || s.page == .Home || s.page == .Decoder || s.page == .Intercept || s.page == .Repeater { s.back = s.page }
+    if page == .Streams { s.archive.open_feed(s.page == .History) }
+    if s.page is .History | .Home | .Decoder | .Intercept | .Repeater | .Streams { s.back = s.page }
     s.page = page
     s.loading = false
     s.error = ""
@@ -149,6 +153,12 @@ fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui
         }
         .Clear => s.close_log()
         .Lab(_) => ()
+        .FeedExample => {
+            s.replace_file(example_archive())
+            s.go(.Streams)
+        }
+        .FeedSwitch => { let other = !s.showing_lab; s.show_lab(other); s.archive.open_feed(false) }
+        .Feed(action) => s.feed_action(move action, host, mut cmds)
         .Repeat(action) => s.repeat_action(move action, host, mut cmds)
         .SwitchLog => { let other = !s.showing_lab; s.show_lab(other) }
         .Path(text) => { s.path = move text; s.error = "" }

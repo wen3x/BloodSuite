@@ -1,0 +1,130 @@
+namespace desktop
+
+enum FeedAction {
+    Channel(bool)
+    Find
+    Filter(Option<events.Direction>)
+    Search(str)
+    Focus(u64)
+    Travel { direction: Travel, size: u64 }
+    Mode(history.ViewMode)
+    Copy
+    History
+}
+
+struct Feed {
+    sources: Vec<u64> = []
+    channel: u64 = 0
+    ready: bool = false
+    query: str = ""
+    filter: Option<events.Direction> = .None
+    ids: Vec<u64> = []
+    cursor: u64 = 0
+    mode: history.ViewMode = .Pretty
+    preview: str = ""
+}
+
+fn Feed.source(f: Feed) -> Option<u64> {
+    if f.channel < f.sources.len() { .Some(f.sources[f.channel]) } else { .None }
+}
+
+fn Feed.current(f: Feed) -> Option<u64> {
+    if f.cursor < f.ids.len() { .Some(f.ids[f.cursor]) } else { .None }
+}
+
+fn Feed.focus(mut f: Feed, stream: events.Capture, pos: u64) {
+    f.preview = ""
+    if f.ids.len() == 0 { f.cursor = 0; return }
+    f.cursor = if pos >= f.ids.len() { f.ids.len() - 1 } else { pos }
+    let i = f.ids[f.cursor]
+    f.preview = history.event_text(stream.items[i], f.mode)
+}
+
+fn Feed.refresh(mut f: Feed, stream: events.Capture) {
+    let previous = f.current()
+    f.ids = history.event_ids(stream, f.query, f.filter)
+    let next = 0u64
+    if previous is .Some(id) {
+        for i in 0..f.ids.len() {
+            if f.ids[i] == id { next = i; break }
+        }
+    }
+    f.focus(stream, next)
+}
+
+fn Archive.channel(mut a: Archive, index: u64) {
+    if index >= a.feed.sources.len() { return }
+    let id = a.feed.sources[index]
+    let sources = std.mem.replace(mut a.feed.sources, [])
+    a.feed = Feed { sources: move sources, channel: index, ready: true }
+    a.feed.refresh(a.rows[id].record.events)
+}
+
+// The index is per archive and built on first use. Moving between the
+// archive and lab swaps both the source data and this projection together.
+fn Archive.open_feed(mut a: Archive, align: bool) {
+    let fresh = !a.feed.ready
+    if fresh {
+        for i in 0..a.rows.len() {
+            if a.rows[i].record.events.kind != .Plain { a.feed.sources.push(i) }
+        }
+        a.feed.ready = true
+    }
+    let channel = a.feed.channel
+    if align && a.selected is .Some(id) {
+        for i in 0..a.feed.sources.len() {
+            if a.feed.sources[i] == id { channel = i; break }
+        }
+    }
+    if fresh || channel != a.feed.channel { a.channel(channel) }
+}
+
+fn Archive.show_source(mut a: Archive, id: u64) {
+    a.reveal = false
+    for i in 0..a.ids.len() {
+        if a.ids[i] == id { a.focus_row(i); return }
+    }
+    a.query = ""
+    a.filter = .All
+    a.selected = .Some(id)
+    a.refresh()
+}
+
+fn State.feed_action(mut s: State, move action: FeedAction, host: u64, mut cmds: ui.Cmds<Msg>) needs { ui.WindowHost } {
+    let .Some(id) = s.archive.feed.source() else { return }
+    match move action {
+        .Channel(next) => {
+            let current = s.archive.feed.channel
+            let index = if next { current + 1 } else { current.saturating_sub(1) }
+            if index != current { s.archive.channel(index) }
+        }
+        .Find => cmds.focus(ui.key("workspace").child("streams").child("tools").child("query"))
+        .History => {
+            s.archive.show_source(id)
+            s.go(.History)
+        }
+        .Copy => s.notice = copy_status(host, s.archive.feed.preview)
+        other => s.archive.feed.act(s.archive.rows[id].record.events, move other)
+    }
+}
+
+priv fn Feed.act(mut f: Feed, stream: events.Capture, move action: FeedAction) {
+    match move action {
+        .Search(text) => { f.query = move text; f.refresh(stream) }
+        .Filter(direction) => { f.filter = direction; f.refresh(stream) }
+        .Focus(i) => f.focus(stream, i)
+        .Mode(mode) => { f.mode = mode; let pos = f.cursor; f.focus(stream, pos) }
+        .Travel { direction, size } => {
+            let next = match direction {
+                .First => 0u64
+                .Last => f.ids.len().saturating_sub(1)
+                .Up => f.cursor.saturating_sub(1)
+                .Down => f.cursor + 1
+                .PageUp => f.cursor.saturating_sub(size)
+                .PageDown => f.cursor.saturating_add(size)
+            }
+            f.focus(stream, next)
+        }
+        _ => ()
+    }
+}
