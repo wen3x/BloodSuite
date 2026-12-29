@@ -70,6 +70,19 @@ class ProxyWindow(Window):
         self.key('ctrl+a')
         self.type_text(str(upstream_port))
         self.key('Return')
+        return self.listener(upstream_port)
+
+    def start_manual(self, upstream_port):
+        self.key('ctrl+4')
+        self.click(414, 330)  # POST
+        self.click(478, 375)
+        self.type_text('/notes')
+        self.key('Return')  # Move to the port field
+        self.type_text(str(upstream_port))
+        self.key('Return')
+        return self.listener(upstream_port)
+
+    def listener(self, upstream_port):
         time.sleep(0.65)
         address = self.copy(400, 82)
         if not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}/notes', address):

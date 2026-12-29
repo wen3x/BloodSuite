@@ -24,7 +24,7 @@ File inspection and the decoder work offline. Imports are limited to 64 MiB, 100
 
 ## Debug one endpoint on your local API
 
-Start your development server on IPv4 loopback, open its OpenAPI file and select an operation in **API**. Press **Ctrl+4** for **Proxy**, enter the server port and choose **Start Proxy**. Open the copied listener URL in a test browser. You can now pause a real request, edit it and forward it to your separate local server or cancel it before delivery. The **Changes only** rule automatically passes reads.
+Start your development server on IPv4 loopback. Press **Ctrl+4** for **Proxy**, choose a method and enter a path such as `/notes`. Alternatively, open an OpenAPI file and select an operation in **API**. Enter the local server port in **Proxy** and choose **Start Proxy**. Open the copied listener URL in a test browser. You can now pause a real request, edit it and forward it to your separate local server or cancel it before delivery. The **Changes only** rule automatically passes reads.
 
 The [local HTTP Proxy guide](docs/guides/local-proxy.md) covers the test client, limits and failure cases. The session pins one path on `127.0.0.1` and accepts UTF-8 JSON. This is a reverse proxy for local development. System proxy settings, browser profiles and system trust stay untouched.
 

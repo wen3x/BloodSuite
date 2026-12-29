@@ -2,11 +2,18 @@
 /// request once, or cancel it before it has crossed the worker boundary.
 namespace desktop
 
+fn State.manual_endpoint(s: State) -> bool { s.manual_proxy || s.contract.spec is .None }
+
+fn State.selected_endpoint(s: State) -> proxy.Scope fails { proxy.Error } {
+    if s.manual_endpoint() { return proxy.Scope.single(s.local_method, s.local_path, s.local_port)? }
+    let .Some(spec) = s.contract.spec else { fail .Operation }
+    let .Some(id) = s.contract.selected else { fail .Operation }
+    proxy.Scope.for_operation(spec, id, s.contract.draft.target, s.local_port)?
+}
+
 fn State.start_local(mut s: State, channel: lab.Bridge, mut cmds: ui.Cmds<Msg>) {
     if s.browser.phase != .Idle { return }
-    let .Some(spec) = s.contract.spec else { s.browser.problem = proxy.Error.Operation.message(); return }
-    let .Some(id) = s.contract.selected else { s.browser.problem = proxy.Error.Operation.message(); return }
-    let chosen = try proxy.Scope.for_operation(spec, id, s.contract.draft.target, s.local_port)
+    let chosen = try s.selected_endpoint()
     match move chosen {
         .Err(reason) => s.browser.problem = reason.message()
         .Ok(endpoint) => {

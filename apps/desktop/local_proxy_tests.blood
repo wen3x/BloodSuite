@@ -62,3 +62,42 @@ test "Proxy setup fits the minimum desktop and exposes an explicit start button"
     let .Some(start) = scene.rect_of(panel.child("actions").child("start")) else { assert false; return }
     assert port.w > 260.0 && port.y + port.h < start.y && start.y + start.h < 530.0
 }
+
+test "the manual endpoint is independent of an OpenAPI draft and stays pinned" {
+    provide { ui.WindowHost, std.sys.Clock.Fixed } {
+        let s = State { page: .Intercept, local_port: "5000" }
+        let b = lab.Bridge.new()
+        defer lab.Bridge.release(move b)
+        let cmds = ui.Cmds.new<Msg>()
+        assert s.manual_endpoint()
+        s.control_lab(.LocalPath("/drafts"), b, 0, mut cmds)
+        s.control_lab(.LocalMethod("PUT"), b, 0, mut cmds)
+        let direct = s.selected_endpoint()?
+        assert direct.path == "/drafts" && direct.accepts("PUT") && !direct.accepts("GET")
+        s.contract = proxy_notes()?
+        assert !s.manual_endpoint() && s.selected_endpoint()?.path == "/notes"
+        s.control_lab(.Manual(true), b, 0, mut cmds)
+        s.control_lab(.StartLocal, b, 0, mut cmds)
+        s.control_lab(.Setup, b, 0, mut cmds)
+        s.control_lab(.Port("5001"), b, 0, mut cmds)
+        assert !s.manual_endpoint() && s.selected_endpoint()?.port == 5001
+        assert s.browser.endpoint is .Some(ep) && ep.path == "/drafts" && ep.port == 5000 && ep.methods() == "PUT"
+        assert s.browser.rule == .All
+        s.control_lab(.Stop, b, 0, mut cmds)
+        b.shutdown()
+    }
+}
+
+test "setup without a schema fits the compact desktop and shows method path and port" {
+    let scene = ui.Scene.open<Msg>(512, 820.0, 560.0)
+    let shell = ui.Window.headless(.Dark)
+    let s = State { page: .Intercept }
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let panel = ui.key("workspace").child("setup").child("panel")
+    let .Some(open) = scene.rect_of(panel.child("endpoint").child("method").child("open")) else { assert false; return }
+    let .Some(path) = scene.rect_of(panel.child("endpoint").child("path")) else { assert false; return }
+    let .Some(port) = scene.rect_of(panel.child("destination").child("port")) else { assert false; return }
+    let .Some(start) = scene.rect_of(panel.child("actions").child("start")) else { assert false; return }
+    assert path.w > 440.0 && open.x + open.w < 720.0
+    assert path.y + path.h < port.y && port.y + port.h < start.y && start.y + start.h < 530.0
+}

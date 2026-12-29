@@ -1,49 +1,67 @@
 namespace desktop
 
+priv fn manual_picker(s: State, mut v: ui.View<Msg>, p: Palette) {
+    v.row("method", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+        for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+            let tone = if s.local_method == method { Tone.Active } else { Tone.Muted }
+            button(mut v, method, method, p, tone, .Lab(.LocalMethod(method.clone())))
+        }
+        v.space()
+        if s.contract.spec is .Some(_) {
+            button(mut v, "fromFile", "Use OpenAPI", p, .Normal, .Lab(.Manual(false)))
+        } else {
+            button(mut v, "open", "Open API file", p, .Normal, .Go(.Open))
+        }
+    }
+    field(mut v, "path", "Path on your API, e.g. /notes", s.local_path, p, |move text| { Msg.Lab(.LocalPath(move text)) })
+    v.on_key(.Enter, ui.Mods {}, .Lab(.FocusPort))
+    label(mut v, "hint", "One method and path. Add query parameters when sending a request.", p.dim, 12.5, ui.FACE_REGULAR)
+}
+
+priv fn contract_picker(s: State, mut v: ui.View<Msg>, p: Palette) {
+    v.row("selected", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        label(mut v, "name", cell_text(s.contract.name, 250.0), p.dim, 13.0, ui.FACE_MEDIUM)
+        v.space()
+        button(mut v, "choose", "Change in API", p, .Normal, .Go(.Api))
+        button(mut v, "manual", "Enter path", p, .Normal, .Lab(.Manual(true)))
+    }
+    if s.contract.spec is .Some(spec) && s.contract.selected is .Some(id) {
+        let draft = s.contract.draft
+        let split = std.text.find(draft.target, "?") ?? draft.target.len
+        let path = draft.target[..split].clone()
+        label(mut v, "path", cell_text(path, 542.0), p.text, 17.0, ui.FACE_MONO)
+        let verb = spec.operations[id].method
+        label(mut v, "hint", "Includes $verb and other supported methods on this path.", p.dim, 12.5, ui.FACE_REGULAR)
+    } else {
+        label(mut v, "hint", "Choose an operation in API or enter a path.", p.dim, 13.0, ui.FACE_REGULAR)
+    }
+}
+
 fn proxy_setup(s: State, mut v: ui.View<Msg>, p: Palette) {
     let compact = v.height() < 660.0
     v.col("setup", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("panel", ui.Box { w: .Fixed(598.0), gap: if compact { 11.0 } else { 18.0 } }) { mut v =>
             label(mut v, "tag", "PROXY   /   HTTP 1.1", p.accent, 12.0, ui.FACE_MONO)
             label(mut v, "title", "Pause requests to a local API", p.text, 30.0, ui.FACE_BOLD)
-            if s.contract.spec is .Some(spec) && s.contract.selected is .Some(id) {
-                let draft = s.contract.draft
-                let split = std.text.find(draft.target, "?") ?? draft.target.len
-                let path = draft.target[..split].clone()
-                let cap = v.style(ui.Style { bg: .Some(p.surface), radius: 8.0, border: .Some(p.line), border_w: 1.0 })
-                v.col("endpoint", ui.Box { style: cap, gap: 12.0, pad: ui.Insets.all(17.0) }) { mut v =>
-                    v.row("selected", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                        label(mut v, "name", cell_text(s.contract.name, 250.0), p.dim, 13.0, ui.FACE_MEDIUM)
-                        v.space()
-                        button(mut v, "choose", "Change in API", p, .Normal, .Go(.Api))
-                    }
-                    label(mut v, "path", cell_text(path, 542.0), p.text, 17.0, ui.FACE_MONO)
-                    let verb = spec.operations[id].method
-                    label(mut v, "hint", "Includes $verb and other supported methods on this path.", p.dim, 12.5, ui.FACE_REGULAR)
-                }
-                v.row("destination", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                    label(mut v, "prefix", "http://127.0.0.1", p.text, 15.0, ui.FACE_MONO)
-                    label(mut v, "separator", ":", p.dim, 15.0, ui.FACE_MONO)
-                    field(mut v, "port", "Port of your running local API", s.local_port, p, |move text| { Msg.Lab(.Port(move text)) })
-                    v.on_key(.Enter, ui.Mods {}, .Lab(.StartLocal))
-                }
-                if s.browser.problem != "" {
-                    label(mut v, "problem", s.browser.problem, p.accent, 13.0, ui.FACE_MEDIUM)
-                } else {
-                    label(mut v, "info", "A new listener starts paused. Open its URL or use your own test client.", p.dim, 13.0, ui.FACE_REGULAR)
-                }
+            let cap = v.style(ui.Style { bg: .Some(p.surface), radius: 8.0, border: .Some(p.line), border_w: 1.0 })
+            v.col("endpoint", ui.Box { style: cap, gap: 12.0, pad: ui.Insets.all(17.0) }) { mut v =>
+                if s.manual_endpoint() { manual_picker(s, mut v, p) }
+                else { contract_picker(s, mut v, p) }
+            }
+            v.row("destination", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                label(mut v, "prefix", "http://127.0.0.1", p.text, 15.0, ui.FACE_MONO)
+                label(mut v, "separator", ":", p.dim, 15.0, ui.FACE_MONO)
+                field(mut v, "port", "Port of your running local API", s.local_port, p, |move text| { Msg.Lab(.Port(move text)) })
+                v.on_key(.Enter, ui.Mods {}, .Lab(.StartLocal))
+            }
+            if s.browser.problem != "" {
+                label(mut v, "problem", s.browser.problem, p.accent, 13.0, ui.FACE_MEDIUM)
             } else {
-                intro_step(mut v, p, "01", "Choose an OpenAPI operation", "Open your local YAML or JSON file and select an endpoint in API.")
-                intro_step(mut v, p, "02", "Connect a development server", "Enter its port on 127.0.0.1 and start the local HTTP listener.")
-                intro_step(mut v, p, "03", "Review each request", "Edit a JSON draft, forward it once or cancel it before delivery.")
+                label(mut v, "info", "A new listener starts paused. Open its URL or use your own test client.", p.dim, 13.0, ui.FACE_REGULAR)
             }
             rule(mut v, "line", p)
             v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                if s.contract.spec is .Some(_) {
-                    button(mut v, "start", "Start Proxy", p, .Primary, .Lab(.StartLocal))
-                } else {
-                    button(mut v, "open", "Open API file", p, .Primary, .Go(.Open))
-                }
+                button(mut v, "start", "Start Proxy", p, .Primary, .Lab(.StartLocal))
                 if s.lab_size() > 0 { button(mut v, "local", "Local history", p, .Normal, .Lab(.ViewHistory)) }
                 v.space()
                 button(mut v, "example", "Try example store", p, .Muted, .Lab(.Example))

@@ -9,6 +9,10 @@ enum PauseRule { All, Changes, Off }
 enum LabAction {
     Setup
     Example
+    Manual(bool)
+    LocalMethod(str)
+    LocalPath(str)
+    FocusPort
     Port(str)
     StartLocal
     Start
@@ -160,6 +164,7 @@ fn State.control_lab(mut s: State, move action: LabAction, channel: lab.Bridge, 
     match move action {
         .Setup => {
             s.use_proxy = true
+            s.manual_proxy = false
             s.browser.problem = ""
             s.go(.Intercept)
         }
@@ -167,6 +172,10 @@ fn State.control_lab(mut s: State, move action: LabAction, channel: lab.Bridge, 
             s.use_proxy = false
             s.browser.problem = ""
         }
+        .Manual(value) => { s.manual_proxy = value; s.browser.problem = "" }
+        .LocalMethod(value) => { s.local_method = move value; s.browser.problem = "" }
+        .LocalPath(value) => { s.local_path = move value; s.browser.problem = "" }
+        .FocusPort => cmds.focus(ui.key("workspace").child("setup").child("panel").child("destination").child("port"))
         .Port(value) => { s.local_port = move value; s.browser.problem = "" }
         .StartLocal => s.start_local(channel, mut cmds)
         .Start => {

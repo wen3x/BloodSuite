@@ -20,8 +20,9 @@ WebSocket and SSE records from a HAR. Ctrl+4 opens Proxy. Select Try
 example store to start the self-contained browser lab. Ctrl+R in History
 copies a draft to the in-memory Store Repeater.
 
-To connect your own test API, open its OpenAPI file, select an operation
-and press Ctrl+4. Enter the port of the running server on 127.0.0.1,
+To connect your own test API, press Ctrl+4 and choose a method and path,
+or select an operation from an OpenAPI file and choose Proxy.
+Enter the port of the running server on 127.0.0.1,
 start Proxy and open the copied listener URL in a browser. Forward sends
 the draft to that one local endpoint. Cancel request stops delivery.
 Use only test data. Stop Proxy when finished. No system proxy setup,

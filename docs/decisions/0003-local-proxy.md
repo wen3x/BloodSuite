@@ -6,7 +6,7 @@
 
 The developer starts a separate local test API, selects a loopback port and explicitly starts Proxy in BloodSuite. A dedicated client uses the displayed loopback address as its API base URL. BloodSuite can hold an HTTP/1.1 request before that API receives it. An edit changes only a draft. History retains the original alongside the forwarded request and the resulting status and body. A cancelled request never reaches the API.
 
-Each session permits UTF-8 JSON on one selected development API path and the supported methods declared for that path. The local OpenAPI workspace supplies operation names, request formats and example payloads. Loading a document never starts a listener or calls its servers. Store settings and browser settings remain independent of Proxy.
+Each session permits UTF-8 JSON on one selected development API path and either one manually selected method or the supported methods declared for that path in OpenAPI. The local OpenAPI workspace supplies operation names, request formats and example payloads. Loading a document never starts a listener or calls its servers. Store settings and browser settings remain independent of Proxy.
 
 ## Boundaries
 

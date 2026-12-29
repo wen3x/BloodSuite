@@ -124,7 +124,26 @@ def exercise(window, server):
         print('Checked an unavailable server and recovery on the next session')
 
 
+def manual(window, server):
+    address = window.start_manual(server.server_port)
+    require(request(address)[0], 405)
+    require(server.receipts, [])
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        payload = b'{"title":"Local"}'
+        pending = pool.submit(request, address, 'POST', '/notes', payload)
+        time.sleep(0.55)
+        require(server.receipts, [])
+        window.key('ctrl+Return')
+        require(pending.result(timeout=7)[0], 201)
+        require(len(server.receipts), 1)
+        require(server.receipts[0][:3], ('POST', '/notes', payload))
+        window.stop()
+    print('Checked a single manual POST path with no OpenAPI file')
+
+
 if __name__ == '__main__':
     isolate(__file__)
     with local_api() as upstream, application('examples/notes.yaml', window_type=ProxyWindow) as app:
         exercise(app, upstream)
+    with local_api() as upstream, application(window_type=ProxyWindow) as app:
+        manual(app, upstream)
