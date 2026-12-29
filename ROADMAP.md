@@ -12,11 +12,16 @@ Each milestone ends with a working build. A feature is done when it has a user-v
 | M5 · 0.5 | HTTP/2 | Check parallel streams, timings and cancellation on a fixture server |
 | M6 · 0.6 | WebSocket and SSE | Bound memory over an eight-hour event stream with reconnects |
 | M7 · 0.7 | API formats | Exercise OpenAPI, GraphQL and schema-backed RPC workflows using supplied schemas |
+| M7b · before 0.8 | [Local HTTP Proxy](docs/decisions/0003-local-proxy.md) preview | Route a request through BloodSuite to a separate local development API. Prove editing, selective forwarding and cancellation with the receiving server's own log. |
 | M8 · 0.8 | Persistent projects | Restore a 100k-record project with annotations, collections and tabs after restart |
 | M9 · 0.9 | Analysis | Reproduce comparisons and API contract checks, inspect sanitized reports outside the app |
 | M10 · 0.10 | Extensions | Run isolated, resource-bounded formatters and recover from a failed extension |
 | M11 · 0.11 | Beta | Profile, test upgrades, review accessibility and validate English and Russian UI |
-| M12 · 1.0 | Stable Linux release | Install and run without the compiler on a clean supported machine |
+| M12 · 1.0 | Stable Linux release | Install and run without the compiler on a clean supported machine. Repeat the Proxy workflow with a separate local API. |
+
+## Proxy in 1.0
+
+The first target is a manual HTTP/1.1 reverse proxy for a local development API, available as a preview before M8 and required for 1.0. The browser lab in M3 uses an in-process store. Passing its tests alone does not satisfy the Proxy milestone. A developer must be able to point a test client at the local listener, decide which requests to pause, change a draft, continue or cancel it and inspect the exchange. System-wide capture and HTTPS decryption are outside this release plan.
 
 ## Performance goals
 
