@@ -20,6 +20,8 @@ Press **Ctrl+R** on a History record or a paused request to copy it into [Repeat
 
 Each tab uses a private in-memory copy of the example Store API. No request goes to the host named in the original record. Only the method, path and UTF-8 body are carried over. A paused request still needs a decision in Intercept.
 
+Use **Ctrl+H** for [HTTP/2 in Repeater](docs/guides/http2.md). Send a request and toggle **Frames** with **Ctrl+I** to inspect the stream. Multiple tabs can share a connection while retaining independent drafts and carts.
+
 ## Try the workspace
 
 After building, run `build/bloodsuite --demo` for a synthetic Store API session or `build/bloodsuite path/to/archive.har` to open a local HAR 1.2 log. Use **Ctrl+O** to browse folders or enter a path, **Ctrl+K** for commands, **Ctrl+,** for settings and **Ctrl+Q** to quit.

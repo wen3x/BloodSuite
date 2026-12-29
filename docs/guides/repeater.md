@@ -18,6 +18,10 @@ Use Repeater to try changes against the built-in Store API. Each tab owns a sepa
 4. Choose **Delay 2 s**, then **Send** and **Esc**. Cancellation leaves the cart and previous responses intact. The timed run uses the draft that existed when you chose Send.
 5. Press **Ctrl+W** to close the selected tab. Confirm before discarding changes, a pending request or revision history.
 
+## HTTP/2
+
+Switch protocols with **Ctrl+H**. **Ctrl+I** toggles the frame trace for a completed HTTP/2 request. See [HTTP/2 in Repeater](http2.md) for a two-tab example.
+
 ## Store operations
 
 | Method | Path | JSON body |

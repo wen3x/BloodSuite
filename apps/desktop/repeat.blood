@@ -16,6 +16,8 @@ enum RepeatAction {
     Body(str)
     Reset
     Delay
+    Protocol
+    Frames
     Send
     Finish(repeater.Ticket)
     Cancel
@@ -32,6 +34,7 @@ fn State.open_tab(mut s: State, move draft: store.Draft, move origin: str, cart:
         return
     }
     s.go(.Repeater)
+    s.repeat_frames = false
     s.confirm_tab = .None
 }
 
@@ -45,7 +48,10 @@ fn State.repeat_selected(mut s: State) {
         .Err(reason) => s.notice = reason.message()
         .Ok(draft) => {
             let from = if s.showing_lab { "Lab" } else { "History" }
+            let count = s.deck.tabs.len()
+            let http2 = record.protocol == .Http2
             s.open_tab(move draft, "$from #${id + 1}", store.Cart.new())
+            if s.deck.tabs.len() > count { s.deck.tabs[s.deck.active].http2 = http2 }
         }
     }
 }
@@ -61,7 +67,10 @@ fn State.repeat_paste(mut s: State, host: u64) needs { ui.WindowHost } {
 fn revision_text(tab: repeater.Tab, mode: history.ViewMode) -> str {
     if tab.position >= tab.revisions.len() { return "" }
     let rev = tab.revisions[tab.position]
-    if mode == .Original { return request_text(rev.sent, 0) }
+    if mode == .Original {
+        if rev.stream is .Some(info) { return "${info.request_fields}\n${rev.sent.body}" }
+        return request_text(rev.sent, 0)
+    }
     let record = wire.Exchange { request: rev.sent.request(0), response: rev.response.clone() }
     let row = history.Row.from_record(move record)
     history.preview(row, .Response, mode, false)
@@ -83,8 +92,8 @@ fn State.repeat_action(mut s: State, move action: RepeatAction, host: u64, mut c
         }
         .Paste => s.repeat_paste(host)
         .Select(index) => s.deck.select(index)
-        .Finish(key) => { let _ = s.deck.finish(key, std.sys.Clock.now()) }
-        .ResponseMode(mode) => s.repeat_mode = mode
+        .Finish(key) => s.finish_repeat(key)
+        .ResponseMode(mode) => { s.repeat_frames = false; s.repeat_mode = mode }
         other => {
             if i >= s.deck.tabs.len() { return }
             match move other {
@@ -97,7 +106,7 @@ fn State.repeat_action(mut s: State, move action: RepeatAction, host: u64, mut c
                     } else { s.deck.close() }
                 }
                 .Discard => {
-                    if s.confirm_tab == .Some(s.deck.tabs[i].id) { s.deck.close() }
+                    if s.confirm_tab == .Some(s.deck.tabs[i].id) { s.cancel_repeat(); s.deck.close() }
                     s.confirm_tab = .None
                 }
                 .Keep => s.confirm_tab = .None
@@ -113,17 +122,21 @@ fn State.repeat_action(mut s: State, move action: RepeatAction, host: u64, mut c
                     s.deck.tabs[i].status = "Original restored"
                 }
                 .Delay => s.deck.tabs[i].delayed = !s.deck.tabs[i].delayed
-                .Send => {
-                    if s.deck.submit(std.sys.Clock.now()) is .Some(key) {
-                        let delay = if s.deck.tabs[i].delayed { 2000i64 } else { 1i64 }
-                        cmds.after(std.time.millis(delay), .Repeat(.Finish(key)))
+                .Protocol => {
+                    if !s.deck.tabs[i].busy() {
+                        s.deck.tabs[i].http2 = !s.deck.tabs[i].http2
+                        s.deck.tabs[i].status = ""
                     }
                 }
-                .Cancel => s.deck.tabs[i].cancel()
+                .Frames => {
+                    if frame_view(s.deck.tabs[i], true) { s.repeat_frames = !s.repeat_frames }
+                }
+                .Send => s.begin_repeat(mut cmds)
+                .Cancel => s.cancel_repeat()
                 .Browse(next) => s.deck.tabs[i].select_revision(next)
                 .Restore => s.deck.tabs[i].restore()
                 .CopyDraft => s.notice = copy_status(host, request_text(s.deck.tabs[i].draft, 0))
-                .CopyResponse => s.notice = copy_status(host, revision_text(s.deck.tabs[i], s.repeat_mode))
+                .CopyResponse => s.notice = copy_status(host, repeat_result(s.deck.tabs[i], s.repeat_mode, s.repeat_frames))
                 _ => ()
             }
         }

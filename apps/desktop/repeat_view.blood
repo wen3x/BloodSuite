@@ -5,6 +5,8 @@ priv fn repeat_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 116 }, ctrl, .Repeat(.New))
     v.key(.Char { ch: 119 }, ctrl, .Repeat(.Close))
     v.key(.Tab, ctrl, .Repeat(.Cycle))
+    v.key(.Char { ch: 104 }, ctrl, .Repeat(.Protocol))
+    v.key(.Char { ch: 105 }, ctrl, .Repeat(.Frames))
     if s.confirm_tab is .Some(_) { v.key(.Escape, ui.Mods {}, .Repeat(.Keep)) }
     else if s.deck.active < s.deck.tabs.len() && s.deck.tabs[s.deck.active].busy() {
         v.key(.Escape, ui.Mods {}, .Repeat(.Cancel))
@@ -89,15 +91,20 @@ priv fn repeat_request(t: repeater.Tab, mut v: ui.View<Msg>, p: Palette, compact
     if problem != "" { label(mut v, "problem", problem, p.amber, 12.0, ui.FACE_MEDIUM) }
     else if t.status != "" { label(mut v, "note", t.status, p.dim, 12.0, ui.FACE_MEDIUM) }
     if compact { v.space() }
-    else { code_block(mut v, "preview", request_text(d, 0), p) }
+    else {
+        let text = if t.http2 { lab.http2_preview(d) } else { request_text(d, 0) }
+        code_block(mut v, "preview", text, p)
+    }
     v.row("execute", ui.Box { gap: 7.0, align: .Center }) { mut v =>
         if t.busy() {
             button(mut v, "cancel", "Cancel   Esc", p, .Normal, .Repeat(.Cancel))
-            label(mut v, "state", "Waiting to send…", p.amber, 13.0, ui.FACE_MEDIUM)
+            let state = if t.http2 { "Waiting for response…" } else { "Waiting to send…" }
+            label(mut v, "state", state, p.amber, 13.0, ui.FACE_MEDIUM)
         } else {
             if problem == "" { button(mut v, "send", "Send   Ctrl Enter", p, .Primary, .Repeat(.Send)) }
             let tone = if t.delayed { Tone.Active } else { Tone.Normal }
             button(mut v, "delay", if t.delayed { "Delay   2 s" } else { "Delay   Off" }, p, tone, .Repeat(.Delay))
+            button(mut v, "h2", "HTTP/2", p, if t.http2 { .Active } else { .Normal }, .Repeat(.Protocol))
         }
     }
     label(mut v, "scope", "Store API   /   In memory   /   Private cart", p.dim, 12.0, ui.FACE_MONO)
@@ -113,10 +120,15 @@ priv fn repeat_response(t: repeater.Tab, s: State, mut v: ui.View<Msg>, p: Palet
         return
     }
     let rev = t.revisions[t.position]
+    let frames = frame_view(t, s.repeat_frames)
     let status = rev.response.status
     let ink = if status / 100 == 2 { p.green } else { p.amber }
     v.row("heading", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-        label(mut v, "status", "$status ${rev.response.reason}", ink, 15.0, ui.FACE_SEMIBOLD)
+        let summary = match rev.stream {
+            .Some(info) => "$status   h2  #${info.id}"
+            .None => "$status ${rev.response.reason}"
+        }
+        label(mut v, "status", summary, ink, 15.0, ui.FACE_SEMIBOLD)
         label(mut v, "time", duration_label(rev.elapsed_ms), p.dim, 12.0, ui.FACE_MONO)
         v.space()
         button(mut v, "copy", "Copy", p, .Normal, .Repeat(.CopyResponse))
@@ -124,16 +136,19 @@ priv fn repeat_response(t: repeater.Tab, s: State, mut v: ui.View<Msg>, p: Palet
     v.row("modes", ui.Box { align: .Center, gap: 1.0 }) { mut v =>
         for mode in [history.ViewMode.Pretty, history.ViewMode.Raw, history.ViewMode.Headers, history.ViewMode.Hex, history.ViewMode.Original] {
             let name = match mode { .Pretty => "Pretty", .Raw => "Raw", .Headers => "Hdrs", .Hex => "Hex", .Original => "Sent" }
-            button(mut v, name, name, p, if s.repeat_mode == mode { .Active } else { .Muted }, .Repeat(.ResponseMode(mode)))
+            button(mut v, name, name, p, if !frames && s.repeat_mode == mode { .Active } else { .Muted }, .Repeat(.ResponseMode(mode)))
+        }
+        if rev.stream is .Some(_) {
+            button(mut v, "frames", "Frames", p, if frames { .Active } else { .Muted }, .Repeat(.Frames))
         }
     }
-    code_block(mut v, "message", revision_text(t, s.repeat_mode), p)
+    code_block(mut v, "message", repeat_result(t, s.repeat_mode, s.repeat_frames), p)
     v.row("versions", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
         if t.position > 0 { button(mut v, "back", "‹", p, .Normal, .Repeat(.Browse(false))) }
         label(mut v, "current", "Run ${rev.number} / ${t.count}", p.dim, 13.0, ui.FACE_MONO)
         if t.position + 1 < t.revisions.len() { button(mut v, "next", "›", p, .Normal, .Repeat(.Browse(true))) }
         v.space()
-        if t.draft != rev.sent && !t.busy() { button(mut v, "restore", "Use request", p, .Normal, .Repeat(.Restore)) }
+        if (t.draft != rev.sent || t.http2 != (rev.stream is .Some(_))) && !t.busy() { button(mut v, "restore", "Use request", p, .Normal, .Repeat(.Restore)) }
     }
 }
 

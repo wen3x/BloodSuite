@@ -230,3 +230,11 @@ pub fn Http2.cancel(mut link: Http2, key: u64) -> bool {
     link.renew()
     false
 }
+
+pub fn http2_preview(draft: store.Draft) -> str {
+    let issue = draft.issue()
+    if issue != "" { return "" }
+    let request = message(draft)
+    let fields = field_text(request.headers) ?? ""
+    "$fields\n${draft.body}"
+}

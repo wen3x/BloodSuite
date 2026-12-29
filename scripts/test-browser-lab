@@ -83,6 +83,29 @@ def exercise_repeater(window):
     print('Reused the paused request, browsed both runs and cancelled a delayed send')
 
 
+def exercise_http2(window):
+    # The first tab has a two second delay from the cancellation test.
+    window.key('ctrl+h', 'ctrl+Return')
+    window.key('ctrl+t', 'ctrl+h', 'ctrl+Return')
+    time.sleep(0.45)
+    window.key('ctrl+i')
+    trace = window.copy(1170, 149)
+    for field in ['Connection 1', 'Stream 3', 'HEADERS', 'END_STREAM', ':status: 201']:
+        if field not in trace:
+            raise AssertionError(f'Missing field {field} in HTTP/2 response trace')
+    window.key('ctrl+Tab')
+    time.sleep(1.5)
+    first = window.copy(1170, 149)
+    if 'Stream 1' not in first or ':status: 201' not in first:
+        raise AssertionError('Unable to recover the other HTTP/2 stream')
+    window.key('ctrl+i')
+    require(json.loads(window.copy(1170, 149))['total'], 343)
+    window.key('ctrl+Return', 'Escape')
+    window.key('ctrl+Tab')
+    require(json.loads(window.copy(1170, 149))['total'], 98)
+    print('Verified separate HTTP/2 frame traces and independent tab state')
+
+
 def exercise(window, page):
     window.key('ctrl+4')
     url = window.start_lab()
@@ -139,6 +162,7 @@ def exercise(window, page):
     window.key('ctrl+5')
     require(json.loads(window.copy(1170, 149))['total'], 196)
     print('Verified that cancellation left Repeater unchanged')
+    exercise_http2(window)
 
 
 def main():

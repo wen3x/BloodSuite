@@ -1,0 +1,62 @@
+/// The desktop owns the protocol engines. The Repeater package stays
+/// independent of the web server, timers, network APIs and window host.
+namespace desktop
+
+fn State.begin_repeat(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+    let .Some(key) = s.deck.submit(std.sys.Clock.now()) else { return }
+    let i = s.deck.active
+    if key.http2 {
+        match try s.h2.start(key.sequence, s.deck.tabs[i].draft) {
+            .Ok(id) => s.deck.tabs[i].status = "HTTP/2   Stream $id open"
+            .Err(fault) => {
+                s.deck.tabs[i].cancel()
+                s.deck.tabs[i].status = if fault == .Busy { "Close a pending stream and retry." } else { "HTTP/2 request failed." }
+                return
+            }
+        }
+    }
+    let delay = if s.deck.tabs[i].delayed { 2000i64 } else { 1i64 }
+    cmds.after(std.time.millis(delay), .Repeat(.Finish(key)))
+}
+
+fn State.finish_repeat(mut s: State, key: repeater.Ticket) needs { std.sys.Clock } {
+    if !key.http2 {
+        let _ = s.deck.finish(key, std.sys.Clock.now())
+        return
+    }
+    let .Some(i) = s.deck.waiting(key) else { return }
+    let result = try s.h2.finish(key.sequence, s.deck.tabs[i].cart)
+    match move result {
+        .Err(_) => {
+            s.deck.tabs[i].cancel()
+            s.deck.tabs[i].status = "HTTP/2 response failed. Cart unchanged."
+        }
+        .Ok(lab.Transfer { stream, connection, cart, response, request_fields, trace }) => {
+            let info = repeater.Stream { id: stream, connection, request_fields: move request_fields, trace: move trace }
+            let done = repeater.Completion { cart, response: move response, stream: .Some(move info) }
+            if s.deck.commit(key, std.sys.Clock.now(), move done) { s.deck.tabs[i].status = "" }
+        }
+    }
+}
+
+fn State.cancel_repeat(mut s: State) {
+    let i = s.deck.active
+    if i >= s.deck.tabs.len() { return }
+    let .Some(key) = s.deck.tabs[i].ticket() else { return }
+    s.deck.tabs[i].cancel()
+    if key.http2 {
+        let reset = s.h2.cancel(key.sequence)
+        s.deck.tabs[i].status = if reset { "Cancelled   RST_STREAM sent" } else { "Cancelled   Connection closed" }
+    }
+}
+
+fn frame_view(tab: repeater.Tab, enabled: bool) -> bool {
+    enabled && tab.position < tab.revisions.len() && tab.revisions[tab.position].stream is .Some(_)
+}
+
+fn repeat_result(tab: repeater.Tab, mode: history.ViewMode, frames: bool) -> str {
+    if frame_view(tab, frames) && tab.revisions[tab.position].stream is .Some(info) {
+        return info.trace.clone()
+    }
+    revision_text(tab, mode)
+}

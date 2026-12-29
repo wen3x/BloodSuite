@@ -60,3 +60,44 @@ test "duration cells fit submillisecond and long-held requests" {
     assert duration_label(12_208.925968) == "12.21 s"
     assert duration_label(90_000.0) == "1.5 min"
 }
+
+test "HTTP/2 from history shares a connection but never commits a closed tab" {
+    provide { ui.WindowHost, std.sys.Clock.Fixed } {
+        let s = State { page: .History, archive: example_archive() }
+        let cmds = ui.Cmds.new<Msg>()
+        s.repeat_action(.FromArchive, 0, mut cmds)
+        assert s.deck.tabs[0].http2
+        s.repeat_action(.Delay, 0, mut cmds)
+        s.repeat_action(.Send, 0, mut cmds)
+        let .Some(.After { msg: .Repeat(.Finish(slow)), .. }) = cmds.pop() else { assert false; return }
+        s.repeat_action(.Protocol, 0, mut cmds)
+        assert s.deck.tabs[0].http2 && s.h2.active() == 1
+        s.repeat_action(.Duplicate, 0, mut cmds)
+        s.repeat_action(.Send, 0, mut cmds)
+        let .Some(.After { msg: .Repeat(.Finish(fast)), .. }) = cmds.pop() else { assert false; return }
+        assert s.h2.active() == 2
+        s.repeat_action(.Finish(fast), 0, mut cmds)
+        assert s.h2.active() == 1 && s.deck.tabs[1].count == 1
+        let sent = repeat_result(s.deck.tabs[1], .Original, false)
+        assert sent.contains(":method: POST") && sent.contains("quantity")
+        s.repeat_action(.Frames, 0, mut cmds)
+        let trace = repeat_result(s.deck.tabs[1], .Raw, s.repeat_frames)
+        assert trace.contains("Stream 3") && trace.contains("HEADERS") && trace.contains(":status: 201")
+        s.repeat_action(.Cycle, 0, mut cmds)
+        s.repeat_action(.Close, 0, mut cmds)
+        s.repeat_action(.Discard, 0, mut cmds)
+        assert s.h2.active() == 0 && s.deck.tabs.len() == 1
+        s.repeat_action(.Finish(slow), 0, mut cmds)
+        assert s.deck.tabs[0].count == 1 && s.deck.tabs[0].id == 2
+        s.repeat_action(.Send, 0, mut cmds)
+        let .Some(.After { msg: .Repeat(.Finish(again)), .. }) = cmds.pop() else { assert false; return }
+        s.repeat_action(.Cancel, 0, mut cmds)
+        s.repeat_action(.Finish(again), 0, mut cmds)
+        assert s.deck.tabs[0].count == 1 && s.h2.active() == 0
+        assert s.deck.tabs[0].status.contains("RST_STREAM")
+        s.repeat_action(.Protocol, 0, mut cmds)
+        assert !s.deck.tabs[0].http2
+        s.repeat_action(.Restore, 0, mut cmds)
+        assert s.deck.tabs[0].http2
+    }
+}

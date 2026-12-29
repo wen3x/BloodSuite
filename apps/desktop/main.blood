@@ -60,6 +60,8 @@ struct State {
     showing_lab: bool = false
     browser: BrowserLab = BrowserLab {}
     deck: repeater.Deck = repeater.Deck {}
+    h2: lab.Http2 = lab.Http2.new()
+    repeat_frames: bool = false
     confirm_tab: Option<u64> = .None
     repeat_mode: history.ViewMode = .Pretty
     path: str = ""
