@@ -14,6 +14,8 @@ After building, run `build/bloodsuite --demo` for a synthetic Store API session 
 
 Filter and sort the history, mark a record or add a temporary note, then switch between raw, formatted, headers and hexadecimal previews. The decoder handles UTF-8 text with Base64, hexadecimal or percent encoding. Sessions and notes are in memory. Opening another file replaces the current log.
 
+Drag the divider between Request and Response to adjust the inspector. Theme and divider changes persist in `$XDG_CONFIG_HOME/bloodsuite/preferences.db` or `~/.config/bloodsuite/preferences.db`. The app creates this database only after you change a preference.
+
 The current workspace works offline. Imports are limited to 64 MiB, 100,000 entries and 500,000 headers. Raw views reconstruct the recorded fields, they are not byte-exact network captures. Common sensitive headers and URL parameters are hidden by default. **Bodies, paths and custom headers may still contain secrets.** Inspect the preview before copying it. Do not share real logs in issues.
 
 ## Design

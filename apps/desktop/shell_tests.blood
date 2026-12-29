@@ -38,7 +38,7 @@ test "multiline draft preserves UTF-8 and refuses edits on stale revisions" {
 }
 
 test "primary O opens the file view, Escape returns to the previous tool" {
-    provide { ui.WindowHost, std.sys.MemFs } {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed } {
         let scene = ui.Scene.open<Msg>(512, 980.0, 620.0)
         let shell = ui.Window.headless(.Dark)
         let state = State { page: .Decoder }
@@ -60,4 +60,13 @@ test "failed imports leave the current session intact" {
         assert s.page == .Open && s.error != ""
         assert s.archive.selected == .Some(2) && s.archive.rows.len() == 10
     }
+}
+
+test "display settings ignore relative config roots and clamp narrow panes" {
+    assert settings_path("/home/test", .Some("/config")) == "/config/bloodsuite/preferences.db"
+    assert settings_path("/home/test", .Some("unsafe")) == "/home/test/.config/bloodsuite/preferences.db"
+    assert settings_path(".", .None) == ""
+    assert pane_width(820.0, 25) == 384.0
+    assert pane_width(820.0, 75) == 429.0
+    assert pane_width(1207.0, 50) == 600.0
 }

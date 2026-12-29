@@ -83,17 +83,17 @@ priv fn mode_button(mut v: ui.View<Msg>, p: Palette, side: history.Side, active:
     button(mut v, name, name, p, if active == mode { .Active } else { .Muted }, .Mode { side, mode })
 }
 
-priv fn inspector(mut v: ui.View<Msg>, p: Palette, a: Archive, side: history.Side) {
+priv fn inspector(mut v: ui.View<Msg>, p: Palette, a: Archive, side: history.Side, width: f32) {
     let request = side == .Request
     let mode = if request { a.request_mode } else { a.response_mode }
     let name = if request { "Request" } else { "Response" }
-    v.col(name, ui.Box { h: .Fill, style: surface(mut v, p.surface) }) { mut v =>
+    v.col(name, ui.Box { w: .Fixed(width), h: .Fill, style: surface(mut v, p.surface) }) { mut v =>
         v.row("bar", ui.Box { align: .Center, gap: 2.0, pad: ui.Insets.xy(12.0, 7.0) }) { mut v =>
             label(mut v, "name", name, p.text, 14.0, ui.FACE_SEMIBOLD)
             v.space()
             mode_button(mut v, p, side, mode, .Pretty, "Pretty")
             mode_button(mut v, p, side, mode, .Raw, "Raw")
-            mode_button(mut v, p, side, mode, .Headers, "Headers")
+            mode_button(mut v, p, side, mode, .Headers, if width < 440.0 { "Hdrs" } else { "Headers" })
             mode_button(mut v, p, side, mode, .Hex, "Hex")
             button(mut v, "copy", "Copy", p, .Normal, .Copy(side))
         }
@@ -126,6 +126,7 @@ fn history_view(s: State, mut v: ui.View<Msg>, p: Palette) {
         return
     }
     let height = v.height()
+    let width = v.width()
     let size = if height < 630.0 { 5u64 } else if height < 735.0 { 7u64 } else if height < 880.0 { 10u64 } else { 14u64 }
     let total = a.ids.len()
     let end = if a.first + size < total { a.first + size } else { total }
@@ -154,9 +155,14 @@ fn history_view(s: State, mut v: ui.View<Msg>, p: Palette) {
         rule(mut v, "paneRule", p)
         if a.selected is .Some(_) {
             v.row("inspectors", ui.Box { h: .Fill }) { mut v =>
-                inspector(mut v, p, a, .Request)
-                v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fill, style: surface(mut v, p.line) })
-                inspector(mut v, p, a, .Response)
+                let left = pane_width(width, s.split)
+                inspector(mut v, p, a, .Request, left)
+                let grip = v.style(ui.Style { bg: .Some(p.base), hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent) })
+                v.col("divider", ui.Box { w: .Fixed(7.0), h: .Fill, align: .Center, justify: .Center, style: grip }) { mut v =>
+                    v.rect("grip", ui.Box { w: .Fixed(3.0), h: .Fixed(32.0), style: surface(mut v, p.dim) })
+                }
+                v.on_drag(|ev| { .Some(.Split { percent: ev.x / width * 100.0, phase: ev.kind }) })
+                inspector(mut v, p, a, .Response, width - 7.0 - left)
             }
         } else { v.space() }
     }

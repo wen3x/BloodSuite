@@ -92,6 +92,7 @@ priv fn landing(s: State, mut v: ui.View<Msg>, p: Palette) {
                     files(s, mut v, p)
                 } else if s.page == .Settings {
                     command(mut v, p, "Appearance", if s.light { "Light   /   Switch to dark" } else { "Dark   /   Switch to light" }, .Theme)
+                    command(mut v, p, "Inspector split", "${s.split}%   /   Reset", .ResetSplit)
                     label(mut v, "privacy", "Temporary sessions are held in memory. Imports never send requests.", p.dim, 13.0, ui.FACE_REGULAR)
                 } else {
                     v.col("actions", ui.Box {}) { mut v =>

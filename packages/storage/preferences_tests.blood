@@ -33,3 +33,20 @@ test "reopening the database on disk restores a saved theme" {
         assert read_file(path, .Theme)? is .Some(saved) && saved == "light"
     }
 }
+
+test "default display does not create data and saved layout is range checked" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.with_prefix("bloodsuite-view")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(std.r#test.TempDir.path(dir), "nested/ui.db")
+        assert load_display(path) == .Some(Display {})
+        assert !std.sys.Fs.exists(path)?
+        let prefs = Display { light: true, split: 63 }
+        assert save_display(path, prefs)
+        assert load_display(path) == .Some(prefs)
+        write_file(path, .Layout, "499")?
+        assert load_display(path) == .Some(Display { light: true })
+        assert save_display(path, Display {})
+        assert load_display(path) == .Some(Display {})
+    }
+}

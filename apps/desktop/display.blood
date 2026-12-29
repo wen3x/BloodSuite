@@ -1,0 +1,37 @@
+namespace desktop
+
+fn settings_path(home: str, config: Option<str>) -> str {
+    if config is .Some(dir) && std.path.is_abs(dir) {
+        return std.path.join(dir, "bloodsuite/preferences.db")
+    }
+    if std.path.is_abs(home) { return std.path.join(home, ".config/bloodsuite/preferences.db") }
+    ""
+}
+
+fn State.remember(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
+    let prefs = storage.Display { light: s.light, split: s.split }
+    if s.preferences == "" || !storage.save_display(s.preferences, prefs) {
+        s.notice = "Could not save preferences"
+    } else {
+        s.notice = "Preferences saved"
+    }
+}
+
+fn pane_width(width: f32, split: u64) -> f32 {
+    let usable = std.f32.max(0.0, width - 7.0)
+    let minimum = std.f32.min(usable / 2.0, 384.0)
+    std.f32.clamp(usable * split.to_f32() / 100.0, minimum, usable - minimum)
+}
+
+fn State.resize(mut s: State, percent: f32, phase: ui.DragKind) needs { std.sys.Fs, std.sys.Clock } {
+    match phase {
+        .Start => s.drag_start = s.split
+        .Cancel => s.split = s.drag_start
+        .Move | .End => {
+            if std.f32.is_finite(percent) {
+                s.split = std.f32.round(std.f32.clamp(percent, 25.0, 75.0)).to_u64()
+            }
+            if phase == .End && s.split != s.drag_start { s.remember() }
+        }
+    }
+}
