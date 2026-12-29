@@ -1,0 +1,23 @@
+namespace history
+
+pub fn event_text(item: events.Message, mode: ViewMode) -> str {
+    if mode == .Raw { return clip(item.data, PREVIEW_BYTES) }
+    let body = wire.Body { content: .Some(item.data.clone()), encoding: if item.base64 { "base64" } else { "" } }
+    render_body(body, mode)
+}
+
+/// Keep payload search local to the selected conversation. Global HTTP
+/// searches never include these data, event IDs or user-supplied event types.
+pub fn event_ids(capture: events.Capture, query: str, direction: Option<events.Direction>) -> Vec<u64> {
+    let needle = std.text.lower(query.trim())
+    let ids = Vec.with_capacity<u64>(capture.items.len())
+    for i in 0..capture.items.len() {
+        let item = capture.items[i]
+        if direction is .Some(d) && d != item.direction { continue }
+        if needle == "" || std.text.lower(item.name).contains(needle) || std.text.lower(item.id).contains(needle)
+            || std.text.lower(item.data).contains(needle) {
+            ids.push(i)
+        }
+    }
+    move ids
+}

@@ -1,0 +1,34 @@
+namespace history
+
+test "search names, IDs and contents only inside the selected stream" {
+    let ex = wire.Exchange {
+        request: wire.Request { method: "GET", url: "wss://example.test/books?q=query" }
+        response: wire.Response { status: 101 }
+        events: events.Capture { kind: .WebSocket, items: [
+            events.socket(.Sent, .Some(1), 0.5, "request"),
+            events.socket(.Received, .Some(1), 1.5, "hello"),
+            events.Message { name: "feature", data: "HELLO", id: "example-123" }
+        ] }
+    }
+    let c = ex.events
+    assert event_ids(c, "", .None) == [0u64, 1u64, 2u64]
+    assert event_ids(c, "hello", .Some(.Sent)).len() == 0
+    assert event_ids(c, " HELLO ", .Some(.Received)) == [1u64, 2u64]
+    assert event_ids(c, "123", .None) == [2u64]
+    assert event_ids(c, "text", .None) == [0u64, 1u64]
+    let rows = prepare([move ex])
+    assert select(rows, "websocket", .All, .{}) == [0u64]
+    assert select(rows, "hello", .All, .{}).len() == 0
+    assert select(rows, "example-123", .All, .{}).len() == 0
+}
+
+test "inspect text, binary, broken and empty events without merging raw and decoded values" {
+    let binary = events.socket(.Received, .Some(2), 10.0, "AP8=")
+    assert event_text(binary, .Raw) == "AP8=" && event_text(binary, .Hex) == "00 ff"
+    assert event_text(binary, .Pretty).contains("Binary")
+    let odd = events.socket(.Received, .Some(2), 1.0, "???")
+    assert event_text(odd, .Hex).contains("Invalid") && event_text(odd, .Raw) == "???"
+    let text = events.Message { data: r#"{"id":42}"# }
+    assert event_text(text, .Pretty).contains("\n") && event_text(text, .Raw) == text.data
+    assert event_text(events.Message { data: "" }, .Pretty) == ""
+}
