@@ -1,0 +1,176 @@
+/// Checks run when explicitly requested. The same work budget is shared by
+/// siblings and alternatives to bound repeated references and branching.
+namespace openapi
+
+priv fn structure(v: std.json.Value, path: str, mut r: Review) -> str fails { Error } {
+    r.spend(1)?
+    match v {
+        .Object { keys, values } => {
+            if keys.len() > 512 { fail .Limit }
+            let seen = std.Set.new<str>()
+            for i in 0..keys.len() {
+                let key = keys.get(i)
+                let child = field(path, key)
+                if !seen.insert_str_view(key) { return "$child is duplicated" }
+                let problem = structure(values.get(i), child, mut r)?
+                if problem != "" { return move problem }
+            }
+        }
+        .List { items } => {
+            for i in 0..items.len() {
+                let problem = structure(items.get(i), "$path/$i", mut r)?
+                if problem != "" { return move problem }
+            }
+        }
+        _ => {}
+    }
+    ""
+}
+
+priv fn excluded(doc: yaml.Doc, id: yaml.NodeId, input: bool) -> bool {
+    flag(doc, id, if input { "readOnly" } else { "writeOnly" })
+}
+
+priv fn required_fields(s: Spec, id: yaml.NodeId, v: std.json.Value, path: str,
+    props: Option<yaml.NodeId>, mut r: Review) -> str fails { Error } {
+    let .Some(seq) = s.doc.get(id, "required") else { return "" }
+    if s.doc.kind(seq) != .Seq { fail .Unsupported }
+    if s.doc.child_count(seq) > 256 { fail .Limit }
+    let current = s.doc.first_child(seq)
+    while current is .Some(k) {
+        current = s.doc.next_child(seq, k)
+        r.spend(1)?
+        if s.doc.as_bytes(k).len > 1024 { fail .Limit }
+        let .Some(key) = s.doc.as_str(k) else { fail .Unsupported }
+        if v.get_view(key) is .Some(_) { continue }
+        if props is .Some(map) && s.doc.get(map, key) is .Some(node) &&
+            excluded(s.doc, deref(s.doc, s.root, node)?, r.input) { continue }
+        return "${field(path, key)} is required"
+    }
+    ""
+}
+
+priv fn object_fields(s: Spec, id: yaml.NodeId, v: std.json.Value, path: str, depth: u64,
+    mut r: Review) -> str fails { Error } {
+    let properties = s.doc.get(id, "properties")
+    if properties is .Some(props) && s.doc.pair_count(props) > 256 { fail .Limit }
+    let missing = required_fields(s, id, v, path, properties, mut r)?
+    if missing != "" { return move missing }
+    let extra = s.doc.get(id, "additionalProperties")
+    if v is .Object { keys, values } {
+        r.spend(keys.len())?
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            let place = field(path, key)
+            let definition: Option<yaml.NodeId> = match properties {
+                .Some(props) => s.doc.get(props, key)
+                .None => .None
+            }
+            if definition is .Some(node) {
+                let schema = deref(s.doc, s.root, node)?
+                if excluded(s.doc, schema, r.input) {
+                    if r.input { return "$place is read-only" }
+                    return "$place is write-only"
+                }
+            } else {
+                if s.doc.get(id, "patternProperties") is .Some(_) { r.partial = true; continue }
+                if extra is .Some(e) && s.doc.as_bool(e) == .Some(false) { return "$place is not allowed" }
+                definition = extra
+            }
+            if definition is .Some(source) {
+                let issue = validate(s, source, values.get(i), place, depth + 1, mut r)?
+                if issue != "" { return move issue }
+            }
+        }
+    }
+    ""
+}
+
+priv fn combinations(s: Spec, id: yaml.NodeId, value: std.json.Value, path: str, depth: u64,
+    mut r: Review) -> str fails { Error } {
+    for keyword in ["allOf", "anyOf", "oneOf"] {
+        let .Some(options) = s.doc.get(id, keyword) else { continue }
+        if s.doc.kind(options) != .Seq || s.doc.child_count(options) == 0 { fail .Unsupported }
+        if s.doc.child_count(options) > 32 { fail .Limit }
+        let matches = 0u64
+        let child = s.doc.first_child(options)
+        let uncertain = false
+        while child is .Some(item) {
+            let previous = r.partial
+            r.partial = false
+            let issue = validate(s, item, value, path, depth + 1, mut r)?
+            if r.partial && issue == "" { uncertain = true }
+            r.partial = r.partial || previous
+            if issue == "" {
+                matches += 1
+                if keyword == "anyOf" { break }
+            } else if keyword == "allOf" { return move issue }
+            child = s.doc.next_child(options, item)
+        }
+        if matches == 0 { return "$path matches no $keyword variant" }
+        if keyword == "oneOf" && matches > 1 && !uncertain { return "$path matches multiple oneOf variants" }
+    }
+    ""
+}
+
+fn validate(s: Spec, source: yaml.NodeId, value: std.json.Value, path: str, depth: u64,
+    mut r: Review) -> str fails { Error } {
+    if depth > 32 { fail .Limit }
+    r.spend(1)?
+    let id = deref(s.doc, s.root, source)?
+    r.checked += 1
+    if s.doc.as_bool(id) is .Some(allow) {
+        if allow { return "" }
+        return "$path is forbidden by the schema"
+    }
+    if s.doc.kind(id) != .Map { fail .Unsupported }
+    if s.doc.pair_count(id) > 256 { fail .Limit }
+    if value.is_null() && flag(s.doc, id, "nullable") { return "" }
+    if !r.partial {
+        for key in ["pattern", "format", "multipleOf", "uniqueItems", "contains", "prefixItems",
+            "not", "if", "dependentRequired", "dependentSchemas", "unevaluatedProperties",
+            "unevaluatedItems", "patternProperties", "contentEncoding", "contentMediaType", "$$dynamicRef"] {
+            if s.doc.get(id, key) is .Some(_) { r.partial = true; break }
+        }
+    }
+    let issue = constraints(s.doc, id, value, mut r)?
+    if issue != "" { return "$path · $issue" }
+    let combo = combinations(s, id, value, path, depth, mut r)?
+    if combo != "" { return move combo }
+    if value.is_object() { return object_fields(s, id, value, path, depth, mut r)? }
+    if value is .List { items } && s.doc.get(id, "items") is .Some(schema) {
+        if s.doc.get(id, "prefixItems") is .Some(_) { r.partial = true; return "" }
+        for i in 0..items.len() {
+            let error = validate(s, schema, items.get(i), "$path/$i", depth + 1, mut r)?
+            if error != "" { return move error }
+        }
+    }
+    ""
+}
+
+fn inspect_body(s: Spec, p: Payload, text: str, required: bool, mut r: Review) -> str fails { Error } {
+    if text.len > MAX_EXAMPLE { return "Body exceeds 64 KiB" }
+    if text == "" {
+        if required { return "Body is required" }
+        return ""
+    }
+    if !p.json() { r.partial = true; return "" }
+    let .Ok(value) = try std.json.decode_value_bytes(text, 32) else { return "Body must be valid JSON up to 32 levels deep" }
+    let issue = structure(value, "Body", mut r)?
+    if issue != "" { return move issue }
+    let .Some(schema) = p.schema else { r.partial = true; return "" }
+    validate(s, schema, value, "Body", 0, mut r)?
+}
+
+@derive(Copy, Eq)
+pub enum BodyKind { Request, RequiredRequest, Response }
+
+pub fn Spec.check_body(s: Spec, p: Payload, text: str, kind: BodyKind) -> Check {
+    let required = kind == .RequiredRequest
+    let review = Review { input: kind != .Response }
+    let problem = match try inspect_body(s, p, text, required, mut review) {
+        .Ok(issue) => move issue
+        .Err(reason) => reason.message()
+    }
+    Check { problem: move problem, checked: review.checked, partial: review.partial }
+}

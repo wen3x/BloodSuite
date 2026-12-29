@@ -1,0 +1,113 @@
+namespace openapi
+
+priv fn collection_schema() -> Spec fails { Error } {
+    parse(r##"openapi: 3.1.0
+paths:
+  /notes:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Note'
+components:
+  schemas:
+    Note:
+      type: object
+      required: [id, title, labels]
+      additionalProperties: false
+      properties:
+        id: {type: integer, readOnly: true}
+        hint: {type: string, writeOnly: true}
+        title: {type: string, minLength: 2, maxLength: 4, example: Text}
+        public: {type: boolean}
+        labels:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items:
+            type: string
+            enum: [one, two]
+        rank: {type: integer, minimum: 1, exclusiveMaximum: 5}
+        due: {type: [string, "null"]}
+"##)?
+}
+
+test "inspect nested values with paths, field permissions, Unicode length and required fields" {
+    let spec = collection_schema()?
+    let bp = spec.describe(0)?
+    let ok = spec.check_body(bp.body, bp.body.text, .RequiredRequest)
+    assert ok.ok() && ok.checked >= 5 && !ok.partial
+    assert spec.check_body(bp.body, "", .RequiredRequest).problem == "Body is required"
+    let small = r#"{"title":"Ю☕","labels":["one","two"],"rank":2.0,"due":null}"#
+    assert spec.check_body(bp.body, small, .RequiredRequest).ok()
+    assert spec.check_body(bp.body, small, .Response).problem == "Body/id is required"
+    assert spec.check_body(bp.body, "{}", .RequiredRequest).problem == "Body/title is required"
+    let changed = r#"{"title":"Кот","labels":["one","zero"]}"#
+    assert spec.check_body(bp.body, changed, .RequiredRequest).problem == "Body/labels/1 · outside the allowed values"
+    for (name, value, issue) in [
+        ("id", "3", "is read-only"),
+        ("public", "1", "· expected boolean"),
+        ("rank", "-1", "· below the allowed range"),
+        ("rank", "5", "· above the allowed range"),
+        ("rank", "2.5", "· expected integer"),
+        ("other", "null", "is not allowed"),
+        ("a/~b", "null", "is not allowed")
+    ] {
+        let input = "{\"title\":\"Hi\",\"labels\":[\"one\"],\"$name\":$value}"
+        let key = if name == "a/~b" { "a~1~0b" } else { name.clone() }
+        assert spec.check_body(bp.body, input, .RequiredRequest).problem == "Body/$key $issue"
+    }
+}
+
+test "reject ambiguous, invalid, oversized and over-deep JSON even without a schema" {
+    let s = collection_schema()?
+    let body = Payload { mime: "application/problem+json" }
+    for raw in ["[1,]", "false trailing", "{", "not-json", "   "] {
+        assert !s.check_body(body, raw, .RequiredRequest).ok()
+    }
+    let report = s.check_body(body, r#"{"a":[{"x":true,"x":1}]}"#, .RequiredRequest)
+    assert report.problem == "Body/a/0/x is duplicated"
+    let deep = "${std.text.repeat("[", 34)}0${std.text.repeat("]", 34)}"
+    assert !s.check_body(body, deep, .RequiredRequest).ok()
+    assert !s.check_body(body, std.text.repeat("a", MAX_EXAMPLE + 1), .Request).ok()
+    let syntax_only = s.check_body(body, "[]", .RequiredRequest)
+    assert syntax_only.ok() && syntax_only.partial && syntax_only.checked == 0
+}
+
+priv fn checked(schema: str, raw: str) -> Check fails { Error } {
+    let source = "openapi: 3.1.0\npaths: { /check: { post: {} } }\nitem: $schema"
+    let s = parse(source)?
+    let body = Payload { mime: "application/json", schema: s.doc.get(s.root, "item") }
+    s.check_body(body, raw, .RequiredRequest)
+}
+
+test "combine alternatives and guard recursive and excessive work" {
+    let one = "{oneOf: [{type: number}, {type: integer}]}"
+    assert checked(one, "2.5")?.ok()
+    assert checked(one, "2")?.problem == "Body matches multiple oneOf variants"
+    assert !checked(one, "false")?.ok()
+    let any = "{anyOf: [{const: true}, {type: integer, minimum: 1}]}"
+    assert checked(any, "true")?.ok() && checked(any, "3")?.ok() && !checked(any, "0")?.ok()
+    let all = "{allOf: [{type: integer}, {minimum: 3}]}"
+    assert !checked(all, "2")?.ok() && checked(all, "4")?.ok()
+    let recursive = r##"{allOf: [{$ref: '#/item'}]}"##
+    assert checked(recursive, "true")?.problem == Error.Limit.message()
+    let branching = r##"{oneOf: [{$ref: '#/item'}, {type: boolean}]}"##
+    assert !checked(branching, "true")?.ok()
+    assert checked("false", "null")?.problem == "Body is forbidden by the schema"
+}
+
+test "nullable schemas, array lengths, arbitrary keys and partial checks" {
+    assert checked("{type: string, nullable: true}", "null")?.ok()
+    assert !checked("{type: string, nullable: false}", "null")?.ok()
+    assert checked("{type: array, minItems: 1}", "[]")?.problem == "Body · expected at least 1 item"
+    assert !checked("{maxItems: 1}", "[1,2]")?.ok()
+    assert !checked("{maxLength: 3}", "\"🌲🍊ルあ\"")?.ok()
+    assert checked("{minLength: 4}", "\"🌲🍊ルあ\"")?.ok()
+    assert !checked("{additionalProperties: {type: string}}", "{\"id\":1}")?.ok()
+    assert checked("{type: string, pattern: 'a+'}", "\"abc\"")?.partial
+    assert checked("{type: number, minimum: 0, exclusiveMinimum: true}", "0")?.problem == "Body · below the allowed range"
+    assert checked("{type: integer, minimum: -5, maximum: 3}", "-1")?.ok()
+}

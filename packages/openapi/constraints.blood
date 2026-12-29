@@ -1,0 +1,155 @@
+/// A deliberately bounded subset of JSON Schema for local editing. Diagnostics
+/// identify a field, but do not copy the offending value into a message.
+namespace openapi
+
+pub struct Check {
+    problem: str = ""
+    checked: u64 = 0
+    partial: bool = false
+}
+
+pub fn Check.ok(c: Check) -> bool { c.problem == "" }
+
+@derive(Copy)
+struct Review {
+    input: bool
+    checked: u64 = 0
+    partial: bool = false
+    budget: u64 = 8192
+    examples: u64 = 1_048_576
+}
+
+fn Review.spend(mut r: Review, amount: u64) fails { Error } {
+    if amount > r.budget { fail .Limit }
+    r.budget -= amount
+}
+
+fn field(parent: str, key: str) -> str {
+    if parent.len > 480 || key.len > 128 || key.contains("\r") || key.contains("\n") { return "$parent/…" }
+    let segment = std.text.replace(std.text.replace(key, "~", "~0"), "/", "~1")
+    "$parent/$segment"
+}
+
+priv fn matches_type(kind: str, v: std.json.Value) -> bool {
+    match kind {
+        "null" => v.is_null()
+        "integer" => v.as_f64() is .Some(n) && std.f64.trunc(n) == n
+        "number" => v.is_number()
+        "string" => v.is_str()
+        "boolean" => v.is_bool()
+        "array" => v.is_array()
+        "object" => v.is_object()
+        _ => false
+    }
+}
+
+priv fn expected_type(doc: yaml.Doc, id: yaml.NodeId, value: std.json.Value, mut r: Review)
+    -> str fails { Error } {
+    let .Some(t) = doc.get(id, "type") else { return "" }
+    if doc.kind(t) != .Seq {
+        if doc.as_bytes(t).len > 16 { fail .Unsupported }
+        let .Some(kind) = doc.as_str(t) else { fail .Unsupported }
+        if matches_type(kind, value) { return "" }
+        return "expected $kind"
+    }
+    if doc.child_count(t) > 16 { fail .Limit }
+    let pos = doc.first_child(t)
+    let choices = ""
+    while pos is .Some(item) {
+        r.spend(1)?
+        if doc.as_bytes(item).len > 16 { fail .Unsupported }
+        let .Some(kind) = doc.as_str(item) else { fail .Unsupported }
+        if matches_type(kind, value) { return "" }
+        if choices != "" { choices.push(" or ") }
+        choices.push(kind)
+        pos = doc.next_child(t, item)
+    }
+    "expected $choices"
+}
+
+priv fn number(doc: yaml.Doc, id: yaml.NodeId) -> Option<f64> {
+    if doc.as_i64(id) is .Some(n) { return .Some(n.to_f64()) }
+    if doc.as_u64(id) is .Some(n) { return .Some(n.to_f64()) }
+    doc.as_f64(id)
+}
+
+priv fn range(doc: yaml.Doc, id: yaml.NodeId, v: std.json.Value, mut r: Review) -> str {
+    let .Some(x) = v.as_f64() else { r.partial = true; return "" }
+    for key in ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"] {
+        let .Some(bound) = doc.get(id, key) else { continue }
+        let .Some(n) = number(doc, bound) else { continue }
+        let too_small = (key == "minimum" && (x < n || (flag(doc, id, "exclusiveMinimum") && x == n))) ||
+            (key == "exclusiveMinimum" && x <= n)
+        let too_large = (key == "maximum" && (x > n || (flag(doc, id, "exclusiveMaximum") && x == n))) ||
+            (key == "exclusiveMaximum" && x >= n)
+        if too_small { return "below the allowed range" }
+        if too_large { return "above the allowed range" }
+    }
+    ""
+}
+
+priv fn length(doc: yaml.Doc, id: yaml.NodeId, count: u64, min_key: str, max_key: str, unit: str) -> str {
+    if doc.get(id, min_key) is .Some(n) && doc.as_u64(n) is .Some(min) && count < min {
+        let units = if min == 1 { unit.clone() } else { "${unit}s" }
+        return "expected at least $min $units"
+    }
+    if doc.get(id, max_key) is .Some(n) && doc.as_u64(n) is .Some(max) && count > max {
+        let units = if max == 1 { unit.clone() } else { "${unit}s" }
+        return "expected at most $max $units"
+    }
+    ""
+}
+
+priv fn scalar_match(doc: yaml.Doc, sample: yaml.NodeId, v: std.json.Value, mut r: Review)
+    -> bool fails { Error } {
+    r.spend(1)?
+    if doc.kind(sample) != .Scalar {
+        // Equality of JSON objects is independent of member order. Do not
+        // reject one based on the lexical ordering of its keys.
+        r.partial = true
+        return true
+    }
+    let size = doc.as_bytes(sample).len
+    if size > r.examples { fail .Limit }
+    r.examples -= size
+    if doc.is_null(sample) { return v.is_null() }
+    if doc.as_bool(sample) is .Some(b) { return v.as_bool() == .Some(b) }
+    if doc.as_i64(sample) is .Some(n) && v.as_i64() is .Some(x) { return x == n }
+    if doc.as_u64(sample) is .Some(n) && v.as_u64() is .Some(x) { return x == n }
+    if number(doc, sample) is .Some(n) { return v.as_f64() == .Some(n) }
+    if v.as_str_view() is .Some(text) && doc.as_str(sample) is .Some(expected) { return text == expected }
+    false
+}
+
+priv fn choices(doc: yaml.Doc, id: yaml.NodeId, value: std.json.Value, mut r: Review) -> str fails { Error } {
+    if doc.get(id, "const") is .Some(sample) && !scalar_match(doc, sample, value, mut r)? {
+        return "does not match the constant"
+    }
+    if doc.get(id, "enum") is .Some(items) && doc.kind(items) == .Seq {
+        if doc.child_count(items) > 256 { fail .Limit }
+        let current = doc.first_child(items)
+        while current is .Some(item) {
+            if scalar_match(doc, item, value, mut r)? { return "" }
+            current = doc.next_child(items, item)
+        }
+        return "outside the allowed values"
+    }
+    ""
+}
+
+fn constraints(doc: yaml.Doc, id: yaml.NodeId, value: std.json.Value, mut r: Review) -> str fails { Error } {
+    let reason = expected_type(doc, id, value, mut r)?
+    if reason != "" { return move reason }
+    let choice = choices(doc, id, value, mut r)?
+    if choice != "" { return move choice }
+    match value.kind() {
+        .Str => {
+            let .Some(content) = value.as_str_view() else { fail .Unsupported }
+            length(doc, id, std.text.char_count(content), "minLength", "maxLength", "character")
+        }
+        .Number => range(doc, id, value, mut r)
+        .Array => length(doc, id, value.len(), "minItems", "maxItems", "item")
+        .Object => length(doc, id, value.len(), "minProperties", "maxProperties", "field")
+        _ => ""
+    }
+}
