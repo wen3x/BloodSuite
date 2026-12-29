@@ -52,6 +52,10 @@ The initial development build used Blood 0.0.26 on an x86-64 Linux guest with an
 
 The monotonic timer covers reading, decoding, indexing and the first pair of previews. Filtering covers one substring search over the resulting history. Process startup, window setup, rendering and persistent project storage are outside the timed interval. Real browsers can produce much larger or more deeply nested entries.
 
+## Native archive checks
+
+Run `scripts/test-streams` with Python 3, Xvfb, xauth, xdotool and xclip. This generates a temporary HAR containing a WebSocket conversation longer than the retention window, an SSE body in Base64 and a handshake without recorded messages. The test starts a fresh X server, exercises the native inspector, verifies the clipboard and returns to HTTP History at 820 × 560. It does not start a browser.
+
 ## Browser and native window smoke test
 
 After a development build, run `scripts/test-browser-lab` from the checkout. This optional integration test needs Xvfb, xauth, xdotool, xclip, Chromium, Python 3 and the Python Playwright package. None are required for normal desktop use. The script starts a private X server, gives BloodSuite a temporary configuration directory and launches an isolated headless Chromium session. Its only application traffic goes to the store URL copied from the test window.

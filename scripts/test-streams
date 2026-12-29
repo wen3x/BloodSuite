@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Check native stream retention, filtering, binary decoding and History navigation."""
+import base64
+import json
+from pathlib import Path
+import tempfile
+
+from x11_support import application, isolate, require
+
+
+def fixture():
+    messages = []
+    for i in range(2851):
+        messages.append({
+            'type': 'send' if i % 4 == 0 else 'receive', 'opcode': 1,
+            'time': 1740823201.22 + i * 0.1,
+            'data': json.dumps({'i': i, 'text': 'Юникод ✓'}, ensure_ascii=False),
+        })
+    messages.append({'type': 'receive', 'opcode': 2, 'data': 'AAEC/w=='})
+    messages.append({'type': 'receive', 'opcode': 2})  # Missing payload
+    sse = b'retry: 1200\nid: first\nevent: change\ndata: {"a":2,\ndata: "b":true}\n\ndata: this is a test\n\ndata: tail'
+    return {'log': {'version': '1.2', 'entries': [
+        {
+            'request': {'method': 'GET', 'url': 'wss://example.test/feed?query=private', 'httpVersion': 'HTTP/1.1'},
+            'response': {'status': 101},
+            '_webSocketMessages': messages,
+        }, {
+            'request': {'method': 'GET', 'url': 'https://example.test/updates', 'httpVersion': 'h2'},
+            'response': {'httpVersion': 'h2', 'status': 200, 'content': {
+                'mimeType': 'text/event-stream', 'encoding': 'base64',
+                'text': base64.b64encode(sse).decode(),
+            }},
+        }, {
+            'request': {'method': 'GET', 'url': 'ws://example.test/missing'},
+            'response': {'status': 0},
+        },
+    ]}}
+
+
+def exercise(window):
+    def payload():
+        return window.copy(1187, 190)
+
+    window.key('ctrl+6')
+    require(json.loads(payload()), {'i': 804, 'text': 'Юникод ✓'})
+    window.click(1014, 136)  # Sent
+    window.key('End')
+    require(json.loads(payload())['i'], 2848)
+    window.click(966, 136)  # All
+    window.key('End')
+    window.click(760, 258)  # Hex
+    require(payload(), '00 01 02 ff')
+    print('Checked WebSocket retention, direction filtering and binary data')
+
+    window.key('ctrl+Page_Down')
+    require(json.loads(payload()), {'a': 2, 'b': True})
+    window.key('ctrl+f')
+    window.type_text('this')
+    window.key('Escape')
+    require(payload(), 'this is a test')
+    print('Checked Base64, multiline SSE and search')
+
+    window.key('ctrl+Page_Down')
+    window.resize(820, 560)
+    window.click(760, 85)  # History #3
+    require(window.copy(369, 299), 'GET /missing')
+    window.key('Home')
+    require(window.copy(369, 299), 'GET /feed HTTP/1.1')
+    window.click(674, 252)  # Reveal fields
+    require(window.copy(369, 299), 'GET /feed?query=private HTTP/1.1')
+    print('Checked compact navigation, source selection and query masking')
+
+
+def main():
+    isolate(__file__)
+    with tempfile.TemporaryDirectory(prefix='bloodsuite-streams-') as tmp:
+        path = Path(tmp, 'sample.har')
+        path.write_text(json.dumps(fixture(), ensure_ascii=False), encoding='utf-8')
+        with application(path) as window:
+            exercise(window)
+
+
+if __name__ == '__main__':
+    main()
