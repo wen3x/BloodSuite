@@ -1,0 +1,5 @@
+Package {
+    name: "openapi"
+    caps: []
+    deps: [Dep { name: "yaml", source: .Blood, caps: [] }]
+}

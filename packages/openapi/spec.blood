@@ -1,0 +1,155 @@
+/// Host-independent projection of OpenAPI 3.x. Documents, references,
+/// examples and descriptions are data. Nothing here has network access.
+namespace openapi
+
+pub const MAX_DOCUMENT: u64 = 8 * 1024 * 1024
+pub const MAX_OPERATIONS: u64 = 4096
+pub const MAX_PATH: u64 = 1024
+pub const MAX_EXAMPLE: u64 = 65_536
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    TooLarge
+    Syntax { line: u64, column: u64 }
+    Version
+    NoPaths
+    NoOperations
+    InvalidPath
+    Limit
+    ExternalReference
+    Unresolved
+    ReferenceLoop
+    Unsupported
+    BadExample
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .TooLarge => "Select an OpenAPI file up to 8 MiB."
+        .Syntax { line, column } => "Cannot parse the specification at line $line, column $column."
+        .Version => "Expected an OpenAPI 3.0, 3.1 or 3.2 document."
+        .NoPaths => "No paths object in the specification."
+        .NoOperations => "This document contains no supported HTTP operations."
+        .InvalidPath => "Expected a relative API path beginning with /."
+        .Limit => "The definition exceeds the workspace limits."
+        .ExternalReference => "This operation needs an external reference. Only local references are supported."
+        .Unresolved => "Cannot resolve a local reference."
+        .ReferenceLoop => "The reference chain is cyclic or too deep."
+        .Unsupported => "Unsupported OpenAPI structure."
+        .BadExample => "Cannot construct a bounded JSON example."
+    }
+}
+
+pub struct Operation {
+    method: str
+    path: str
+    summary: str = ""
+    operation_id: str = ""
+    deprecated: bool = false
+    priv path_item: yaml.NodeId
+    priv definition: yaml.NodeId
+    priv search: str
+}
+
+pub struct Spec {
+    version: str
+    title: str
+    api_version: str
+    operations: Vec<Operation>
+    priv doc: yaml.Doc
+    priv root: yaml.NodeId
+}
+
+fn text_at(doc: yaml.Doc, source: yaml.NodeId, field: str, limit: u64) -> str {
+    let .Some(id) = doc.get(source, field) else { return "" }
+    let bytes = doc.as_bytes(id)
+    if bytes.len <= limit { return doc.as_str(id) ?? "" }
+    let cut = limit
+    while cut > 0 && (bytes[cut] & 0xc0) == 0x80 { cut -= 1 }
+    let text = std.bytes.to_str(bytes[..cut]) ?? ""
+    "$text…"
+}
+
+fn pairs(doc: yaml.Doc, id: yaml.NodeId) -> Vec<(yaml.NodeId, yaml.NodeId)> {
+    let items: Vec<(yaml.NodeId, yaml.NodeId)> = []
+    if doc.kind(id) != .Map { return move items }
+    let node = doc.first_child(id)
+    while node is .Some(k) {
+        let .Some(v) = doc.next_child(id, k) else { break }
+        items.push((k, v))
+        node = doc.next_child(id, v)
+    }
+    move items
+}
+
+priv fn verb(name: str) -> bool {
+    name == "get" || name == "post" || name == "put" || name == "patch" ||
+        name == "delete" || name == "head" || name == "options" || name == "trace"
+}
+
+priv fn path_ok(path: str) -> bool {
+    if path.len > MAX_PATH || !path.starts_with("/") || path.starts_with("//") { return false }
+    let bytes: [u8] = path
+    for b in bytes { if b <= 32 || b == 127 || b == '?' || b == '#' || b == 92 { return false } }
+    true
+}
+
+pub fn parse(input: [u8]) -> Spec fails { Error } {
+    if input.len > MAX_DOCUMENT { fail .TooLarge }
+    let options = yaml.Options {
+        max_input_bytes: MAX_DOCUMENT, max_depth: 80, max_nodes: 300_000
+        max_decoded_bytes: MAX_DOCUMENT, max_alias_expansions: 512
+        allow_duplicate_keys: false, validate_aliases: true
+    }
+    let doc = try { yaml.parse_bytes_with(input, options)? } catch {
+        yaml.Error { line, col, .. } => fail .Syntax { line, column: col }
+    }
+    let .Some(root) = doc.root_id() else { fail .Version }
+    let version = text_at(doc, root, "openapi", 20)
+    if !version.starts_with("3.0.") && !version.starts_with("3.1.") && !version.starts_with("3.2.") { fail .Version }
+    let raw: [u8] = version
+    if raw.len < 5 { fail .Version }
+    for ch in raw[4..] { if ch < '0' || ch > '9' { fail .Version } }
+    let .Some(paths) = doc.get(root, "paths") else { fail .NoPaths }
+    if doc.kind(paths) != .Map { fail .NoPaths }
+    if doc.pair_count(paths) > MAX_OPERATIONS { fail .Limit }
+    let info = doc.get(root, "info")
+    let title = match info { .Some(id) => text_at(doc, id, "title", 200), .None => "" }
+    let api_version = match info { .Some(id) => text_at(doc, id, "version", 50), .None => "" }
+    let operations: Vec<Operation> = []
+    for (k, path_node) in pairs(doc, paths) {
+        let .Some(path) = doc.as_str(k) else { fail .InvalidPath }
+        if path.starts_with("x-") { continue }
+        if !path_ok(path) { fail .InvalidPath }
+        let path_item = deref(doc, root, path_node)?
+        if doc.kind(path_item) != .Map { fail .Unsupported }
+        if doc.pair_count(path_item) > 64 { fail .Limit }
+        for (method_id, method_node) in pairs(doc, path_item) {
+            let method = doc.as_str(method_id) ?? ""
+            if !verb(method) { continue }
+            if operations.len() == MAX_OPERATIONS { fail .Limit }
+            let .Some(definition) = doc.resolve(method_node) else { fail .ReferenceLoop }
+            if doc.kind(definition) != .Map { fail .Unsupported }
+            if doc.pair_count(definition) > 128 { fail .Limit }
+            let summary = text_at(doc, definition, "summary", 512)
+            let operation_id = text_at(doc, definition, "operationId", 128)
+            let deprecated = doc.get(definition, "deprecated") is .Some(id) && doc.as_bool(id) == .Some(true)
+            let search = std.text.lower("$method $path $summary $operation_id")
+            operations.push(Operation {
+                method: std.text.upper(method), path: path.clone(), summary: move summary
+                operation_id: move operation_id, deprecated, path_item, definition, search: move search
+            })
+        }
+    }
+    if operations.len() == 0 { fail .NoOperations }
+    Spec { version: move version, title: move title, api_version: move api_version, operations: move operations, doc: move doc, root }
+}
+
+pub fn Spec.select(s: Spec, query: str) -> Vec<u64> {
+    let needle = std.text.lower(query.trim())
+    let matches: Vec<u64> = []
+    for i in 0..s.operations.len() {
+        if needle == "" || s.operations[i].search.contains(needle) { matches.push(i) }
+    }
+    move matches
+}

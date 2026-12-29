@@ -1,0 +1,47 @@
+/// Follow same-document JSON Pointer fragments only. Bound alias and
+/// reference depth independently from YAML's source nesting limit.
+namespace openapi
+
+priv fn pointer_key(raw: str) -> str fails { Error } {
+    let bytes: [u8] = raw
+    let pos = 0u64
+    while pos < bytes.len {
+        if bytes[pos] == '~' {
+            pos += 1
+            if pos == bytes.len || (bytes[pos] != '0' && bytes[pos] != '1') { fail .Unresolved }
+        }
+        pos += 1
+    }
+    std.text.replace(std.text.replace(raw, "~1", "/"), "~0", "~")
+}
+
+fn pointer(doc: yaml.Doc, root: yaml.NodeId, ref: str) -> yaml.NodeId fails { Error } {
+    if ref == "#" { return root }
+    if !ref.starts_with("#/") { fail .ExternalReference }
+    if ref.len > 4096 { fail .Limit }
+    let decoded = ""
+    if (try std.url.decode_segment(ref[2..].clone(), mut decoded)) is .Err(_) { fail .Unresolved }
+    let current = root
+    let i = 0u64
+    for _ in 0..64 {
+        let end = std.text.find_from(decoded, "/", i) ?? decoded.len
+        let key = pointer_key(decoded[i..end].clone())?
+        let .Some(base) = doc.resolve(current) else { fail .ReferenceLoop }
+        let .Some(found) = doc.get(base, key) else { fail .Unresolved }
+        current = found
+        if end == decoded.len { return current }
+        i = end + 1
+    }
+    fail .Limit
+}
+
+fn deref(doc: yaml.Doc, root: yaml.NodeId, node: yaml.NodeId) -> yaml.NodeId fails { Error } {
+    let current = node
+    for _ in 0..16 {
+        let .Some(id) = doc.resolve(current) else { fail .ReferenceLoop }
+        let .Some(child) = doc.get(id, r#"$ref"#) else { return id }
+        let .Some(ref) = doc.as_str(child) else { fail .Unresolved }
+        current = pointer(doc, root, ref)?
+    }
+    fail .ReferenceLoop
+}

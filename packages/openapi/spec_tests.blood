@@ -1,0 +1,77 @@
+namespace openapi
+
+test "read YAML and JSON operations in source order without indexing server URLs" {
+    let spec = parse(r#"openapi: 3.1.0
+info:
+  title: Writing desk
+  version: 1.1.0
+servers:
+  - url: https://unused.example.test
+paths:
+  /notes:
+    parameters: []
+    get:
+      operationId: listNotes
+      summary: Все записи
+    post:
+      summary: New note
+      deprecated: true
+  /notes/{id}:
+    delete:
+      operationId: remove
+  x-display: true
+"#)?
+    assert spec.title == "Writing desk" && spec.api_version == "1.1.0"
+    assert spec.operations.len() == 3 && spec.operations[0].method == "GET"
+    assert spec.operations[1].deprecated && spec.operations[2].path == "/notes/{id}"
+    assert spec.select("LISTnotes") == [0u64]
+    assert spec.select("Записи") == [0u64]
+    assert spec.select(" delete ") == [2u64] && spec.select("unused").len() == 0
+    let json = parse(r#"{"openapi":"3.0.3","paths":{"/info":{"get":{"responses":{"200":{"description":"OK"}}}}}}"#)?
+    assert json.version == "3.0.3" && json.operations.len() == 1
+}
+
+test "limit document versions and structure, rejecting invalid or ambiguous routes" {
+    for version in ["2.0", "3.0.", "3.1.x", "4.0.0"] {
+        assert (try parse("openapi: $version\npaths: {}")) is .Err(.Version)
+    }
+    assert (try parse("openapi: 3.1.0\npaths: []")) is .Err(.NoPaths)
+    assert (try parse("openapi: 3.0.0\npaths: {}")) is .Err(.NoOperations)
+    assert (try parse("openapi: 3.2.0\npaths:\n  //other: {}")) is .Err(.InvalidPath)
+    assert (try parse("openapi: 3.1.0\npaths: {}\npaths: {}")) is .Err(.Syntax { .. })
+    assert (try parse(std.text.repeat("x", MAX_DOCUMENT + 1))) is .Err(.TooLarge)
+}
+
+test "resolve escaped local path item pointers and aliases" {
+    let input = r##"openapi: 3.1.1
+paths:
+  /first:
+    $ref: "#/components/pathItems/A~1B~0%20C"
+  /second: &route
+    put: {summary: Replace}
+  /third: *route
+components:
+  pathItems:
+    A/B~ C:
+      get:
+        operationId: fetch
+"##
+    let spec = parse(input)?
+    assert spec.operations.len() == 3
+    assert spec.operations[0].operation_id == "fetch" && spec.operations[0].path == "/first"
+    assert spec.operations[2].method == "PUT" && spec.operations[2].summary == "Replace"
+}
+
+test "external, unresolved and cyclic path references produce bounded diagnostics" {
+    let start = "openapi: 3.1.0\npaths:\n  /notes:\n    $$ref: "
+    assert (try parse("${start}'https://example.test/other.yaml'")) is .Err(.ExternalReference)
+    assert (try parse("${start}'#/paths/missing'")) is .Err(.Unresolved)
+    assert (try parse("${start}'#/paths/~1notes'")) is .Err(.ReferenceLoop)
+}
+
+test "long descriptions are clipped only at character boundaries" {
+    let source = "openapi: 3.0.0\npaths:\n  /notes:\n    get:\n      summary: a${std.text.repeat("☕", 300)}"
+    let s = parse(source)?
+    assert s.operations[0].summary.len <= 515
+    assert s.operations[0].summary.ends_with("☕…")
+}
