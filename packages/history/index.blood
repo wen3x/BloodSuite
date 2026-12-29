@@ -27,7 +27,12 @@ pub fn Row.from_record(move record: wire.Exchange) -> Row {
     let route = wire.route(record.request.url)
     let protocol = record.version()
     let tag = match protocol { .Http2 => "http/2 h2", .Http3 => "http/3 h3", .Unknown => "", _ => protocol.label() }
-    let search = std.text.lower("${record.request.method} ${route.host} ${route.path} ${record.response.status} ${record.response.body.mime} $tag")
+    let kind = match record.events.kind {
+        .Plain => ""
+        .WebSocket => "websocket ws"
+        .Sse => "sse event-stream"
+    }
+    let search = std.text.lower("${record.request.method} ${route.host} ${route.path} ${record.response.status} ${record.response.body.mime} $tag $kind")
     Row { record: move record, route: move route, protocol, search: move search }
 }
 

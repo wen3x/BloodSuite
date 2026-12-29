@@ -1,0 +1,83 @@
+/// Optional stream extensions must not invalidate an otherwise useful
+/// exchange. Account for retained data across the entire archive as well as
+/// per connection, including SSE IDs repeated on many small events.
+namespace har
+
+@derive(Copy)
+struct Budget {
+    messages: u64 = 100_000
+    text: u64 = MAX_ARCHIVE_BYTES
+}
+
+priv fn read_socket(item: std.json.Cursor) -> events.Message fails { std.json.Bad } {
+    let flow = item.str_or("type", "")?
+    let direction = match flow {
+        "send" => events.Direction.Sent
+        "receive" => events.Direction.Received
+        _ => events.Direction.Unknown
+    }
+    let opcode = item.opt_u64("opcode")?
+    let data = item.field("data")?.as_str()?
+    events.socket(direction, opcode, item.f64_or("time", -1.0)?, move data)
+}
+
+priv fn is_event_stream(raw: str) -> bool {
+    if raw.len > 1024 { return false }
+    let sep = std.text.find(raw, ";") ?? raw.len
+    std.text.lower(raw[..sep].trim()) == "text/event-stream"
+}
+
+priv fn event_response(res: wire.Response) -> bool {
+    if is_event_stream(res.body.mime) { return true }
+    for h in res.headers {
+        if h.name.len == 12 && std.text.lower(h.name) == "content-type" && is_event_stream(h.value) { return true }
+    }
+    false
+}
+
+priv fn sse_log(body: wire.Body) -> events.Capture {
+    let .Some(raw) = body.content else { return events.Capture { kind: .Sse, issue: .Missing } }
+    let parser = events.Sse.new()
+    let log = events.Log.new(.Sse)
+    if body.encoding == "" {
+        parser.feed(raw, mut log)
+    } else if body.encoding == "base64" {
+        let .Ok(bytes) = try std.enc.base64_decode_vec(raw, .Standard) else {
+            return events.Capture { kind: .Sse, issue: .Encoding }
+        }
+        parser.feed(bytes.view_of(), mut log)
+    } else { return events.Capture { kind: .Sse, issue: .Encoding } }
+    parser.end(mut log)
+    events.Log.freeze(move log)
+}
+
+priv fn socket_log(items: std.json.Cursor) -> events.Capture fails { std.json.Bad } {
+    let list = items
+    if list.kind()? != .Array { return events.Capture { kind: .WebSocket, issue: .Schema } }
+    let log = events.Log.new(.WebSocket)
+    while list.next_elem()? is .Some(frame) {
+        match move (try read_socket(frame)) {
+            .Ok(item) => log.push(move item)
+            .Err(_) => log.skip()
+        }
+    }
+    events.Log.freeze(move log)
+}
+
+fn read_events(entry: std.json.Cursor, req: wire.Request, res: wire.Response, mut budget: Budget)
+    -> events.Capture fails { std.json.Bad, ImportError } {
+    let captured = if entry.opt_field("_webSocketMessages")? is .Some(items) {
+        socket_log(items)?
+    } else if event_response(res) {
+        sse_log(res.body)
+    } else if req.url.starts_with("ws://") || req.url.starts_with("wss://") {
+        events.Capture { kind: .WebSocket, issue: .Missing }
+    } else { return events.Capture {} }
+    if captured.items.len() > budget.messages { fail ImportError.TooManyEvents }
+    budget.messages -= captured.items.len()
+    for event in captured.items {
+        if event.size() > budget.text { fail ImportError.TooManyEvents }
+        budget.text -= event.size()
+    }
+    move captured
+}

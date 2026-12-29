@@ -1,0 +1,25 @@
+namespace events
+
+pub fn frame_name(opcode: u64) -> str {
+    match opcode {
+        0 => "Continuation"
+        1 => "Text"
+        2 => "Binary"
+        8 => "Close"
+        9 => "Ping"
+        10 => "Pong"
+        _ => "Opcode $opcode"
+    }
+}
+
+/// Chrome-style HAR extensions use UTF-8 text for opcode 1 and Base64
+/// for non-text payloads. Keep the export verbatim for a separate raw view.
+pub fn socket(direction: Direction, opcode: Option<u64>, time_s: f64, move data: str) -> Message {
+    let name = match opcode { .Some(code) => frame_name(code), .None => "Message" }
+    let base64 = opcode is .Some(code) && code != 1
+    Message { direction, opcode, time_s, name: move name, data: move data, base64 }
+}
+
+pub fn Kind.label(kind: Kind) -> str {
+    match kind { .WebSocket => "WebSocket", .Sse => "SSE", .Plain => "" }
+}

@@ -1,0 +1,67 @@
+namespace har
+
+test "Chrome WebSocket export retains chronology, opcodes, times and malformed message counts" {
+    let source = r#"{"log":{"entries":[{"request":{"method":"GET","url":"wss://example.test/feed"},"response":{"status":101},"_webSocketMessages":[
+        {"type":"send","time":1740000001.125,"opcode":1,"data":"привет"},
+        {"type":"receive","opcode":2,"data":"AP8="},
+        {"opcode":9,"data":""},
+        {"type":"receive","opcode":"wrong","data":"bad"},
+        {"type":"receive","data":"untyped"}
+    ]}]}}"#
+    let rows = parse(source)?
+    let c = rows[0].events
+    assert c.kind == .WebSocket && c.items.len() == 4 && c.skipped == 1 && c.issue == .None
+    assert c.items[0].direction == .Sent && c.items[0].time_s == 1740000001.125
+    assert c.items[0].data == "привет" && !c.items[0].base64
+    assert c.items[1].direction == .Received && c.items[1].base64 && c.items[1].opcode == .Some(2)
+    assert c.items[2].name == "Ping" && c.items[2].direction == .Unknown
+    assert c.items[3].number == 5 && c.items[3].opcode is .None && !c.items[3].base64
+}
+
+test "SSE is recognized by MIME or header and can be stored as Base64" {
+    let archive = r#"{"log":{"entries":[
+        {"request":{"method":"GET","url":"https://example.test/1"},"response":{"status":200,"content":{"mimeType":"Text/Event-Stream; charset=utf-8","text":"id: 2\nevent: patch\ndata: a\ndata: b\n\ndata: tail"}}},
+        {"request":{"method":"GET","url":"https://example.test/2"},"response":{"status":200,"headers":[{"name":"CONTENT-TYPE","value":"text/event-stream"}],"content":{"encoding":"base64","text":"ZGF0YTogb2sKCg=="}}},
+        {"request":{"method":"GET","url":"https://example.test/3"},"response":{"status":200,"content":{"mimeType":"text/event-stream-other","text":"data: ignored\n\n"}}}
+    ]}}"#
+    let rows = parse(archive)?
+    let first = rows[0].events
+    assert first.kind == .Sse && first.incomplete && first.items.len() == 1
+    assert first.items[0].name == "patch" && first.items[0].data == "a\nb" && first.items[0].id == "2"
+    assert rows[1].events.items[0].data == "ok" && !rows[1].events.incomplete
+    assert rows[2].events.kind == .Plain
+}
+
+test "unavailable streams remain distinct from recorded empty conversations" {
+    let rows = parse(r#"{"log":{"entries":[
+        {"request":{"method":"GET","url":"ws://localhost/missing"},"response":{"status":0}},
+        {"request":{"method":"GET","url":"ws://localhost/empty"},"response":{"status":101},"_webSocketMessages":[]},
+        {"request":{"method":"GET","url":"ws://localhost/odd"},"response":{"status":101},"_webSocketMessages":{}},
+        {"request":{"method":"GET","url":"http://localhost/empty"},"response":{"status":200,"content":{"mimeType":"text/event-stream"}}},
+        {"request":{"method":"GET","url":"http://localhost/bad"},"response":{"status":200,"content":{"mimeType":"text/event-stream","encoding":"base64","text":"***"}}}
+    ]}}"#)?
+    assert rows[0].events.issue == .Missing && rows[0].events.kind == .WebSocket
+    assert rows[1].events.issue == .None && rows[1].events.items.len() == 0
+    assert rows[2].events.issue == .Schema
+    assert rows[3].events.issue == .Missing && rows[4].events.issue == .Encoding
+}
+
+test "retention budgets span multiple archive entries" {
+    let input = std.json.Cursor.new(r#"{"_webSocketMessages":[{"data":"ok"}]}"#)
+    let req = wire.Request { method: "GET", url: "wss://localhost" }
+    let res = wire.Response { status: 101 }
+    let budget = Budget { messages: 1 }
+    let _ = read_events(input, req, res, mut budget)?
+    assert budget.messages == 0
+    let limited = try { let _ = read_events(input, req, res, mut budget)?; false } catch {
+        ImportError.TooManyEvents => true
+        _ => ?
+    }
+    assert limited
+    budget = Budget { text: 1 }
+    let short = try { let _ = read_events(input, req, res, mut budget)?; false } catch {
+        ImportError.TooManyEvents => true
+        _ => ?
+    }
+    assert short
+}

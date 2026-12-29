@@ -110,6 +110,7 @@ fn load_monitored(path: str, checkpoint: |u64| -> bool) -> Result<Archive, str> 
         har.ImportError.InvalidEntry(n) => return .Err("Entry $n has invalid or missing HTTP fields.")
         har.ImportError.TooManyEntries => return .Err("This archive exceeds 100,000 requests.")
         har.ImportError.TooManyHeaders => return .Err("This archive exceeds 500,000 headers.")
+        har.ImportError.TooManyEvents => return .Err("Stream history exceeds 100,000 messages or 64 MiB of text.")
         har.ImportError.TooLarge => return .Err("This archive exceeds 64 MiB.")
     }
     if !checkpoint(staged.rows.len()) { return .Err("Import cancelled") }

@@ -36,6 +36,7 @@ pub struct Exchange {
     timings: Timings = Timings {}
     connection: str = ""
     stream_id: Option<u64> = .None
+    events: events.Capture = events.Capture {}
 }
 
 /// Summary rows never include userinfo, the query or the fragment.

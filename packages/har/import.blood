@@ -14,6 +14,7 @@ pub enum ImportError {
     InvalidEntry(u64)
     TooManyEntries
     TooManyHeaders
+    TooManyEvents
 }
 
 priv fn headers(obj: std.json.Cursor, mut remaining: u64) -> Vec<wire.Header> fails { std.json.Bad, ImportError } {
@@ -68,7 +69,7 @@ priv fn stream_id(entry: std.json.Cursor) -> Option<u64> fails { std.json.Bad } 
     .None
 }
 
-priv fn exchange(entry: std.json.Cursor, mut remaining: u64) -> wire.Exchange fails { std.json.Bad, ImportError } {
+priv fn exchange(entry: std.json.Cursor, mut remaining: u64, mut budget: Budget) -> wire.Exchange fails { std.json.Bad, ImportError } {
     let req = entry.field("request")?
     let res = entry.field("response")?
     let request = wire.Request {
@@ -85,7 +86,9 @@ priv fn exchange(entry: std.json.Cursor, mut remaining: u64) -> wire.Exchange fa
         headers: headers(res, mut remaining)?
         body: body(res, "content")?
     }
+    let capture = read_events(entry, request, response, mut budget)?
     wire.Exchange {
+        events: move capture
         request: move request
         response: move response
         duration_ms: entry.f64_or("time", -1.0)?
@@ -103,6 +106,7 @@ pub fn visit(bytes: [u8], emit: |move wire.Exchange| -> bool) fails { ImportErro
     if bytes.len > MAX_ARCHIVE_BYTES { fail .TooLarge }
     let count = 0u64
     let remaining = MAX_HEADERS
+    let budget = Budget {}
     try {
         let docs = std.json.Cursor.new(bytes)
         let .Some(root) = docs.next_doc()? else { fail ImportError.InvalidLog }
@@ -113,7 +117,7 @@ pub fn visit(bytes: [u8], emit: |move wire.Exchange| -> bool) fails { ImportErro
         while items.next_elem()? is .Some(item) {
             if count == MAX_ENTRIES { fail ImportError.TooManyEntries }
             let record = try {
-                exchange(item, mut remaining)?
+                exchange(item, mut remaining, mut budget)?
             } catch {
                 std.json.Bad { .. } => fail ImportError.InvalidEntry(count + 1)
                 _ => ?

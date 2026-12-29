@@ -27,7 +27,11 @@ pub struct Message {
 
 pub fn Message.size(m: Message) -> u64 { m.data.len + m.name.len + m.id.len }
 
+@derive(Copy, Eq)
+pub enum Issue { None, Missing, Encoding, Schema }
+
 pub struct Capture {
+    issue: Issue = .None
     kind: Kind = .Plain
     items: Vec<Message> = []
     evicted: u64 = 0

@@ -1,5 +1,8 @@
 Package {
     name: "har"
     caps: []
-    deps: [Dep { name: "wire", caps: [] }]
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "events", caps: [] }
+    ]
 }
