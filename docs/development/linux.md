@@ -57,3 +57,16 @@ The monotonic timer covers reading, decoding, indexing and the first pair of pre
 After a development build, run `scripts/test-browser-lab` from the checkout. This optional integration test needs Xvfb, xauth, xdotool, xclip, Chromium, Python 3 and the Python Playwright package. None are required for normal desktop use. The script starts a private X server, gives BloodSuite a temporary configuration directory and launches an isolated headless Chromium session. Its only application traffic goes to the store URL copied from the test window.
 
 The test copies a paused edit to Repeater, sends two revisions, restores the first draft and cancels a delayed send. It checks that the browser is still waiting. It also checks editing and forwarding, cancelling a second order, allowing reads, switching pausing off, copying the original request, restarting the lab and confirming an empty cart. The last step uses two Repeater tabs to verify HTTP/2 stream numbers, frame traces and independent carts. Pointer coordinates assume the default 1230 × 812 window at 1× scaling. Update the coordinates if the layout moves. Run `scripts/verify --render` separately to cover the full Blood test suite.
+
+## Check event retention
+
+Build the small test driver separately from the GUI. It has no sockets or personal data.
+
+```sh
+blood --frozen build --dev eventsoak.main -o build/eventsoak
+scripts/soak-events
+scripts/soak-events --smoke
+scripts/soak-events --realtime >build/soak-realtime.log
+```
+
+The default run simulates eight hours. The smoke run tests pacing for two seconds. The last command runs for eight actual hours with a monotonic clock. Both long runs feed twenty SSE events and twenty synthetic WebSocket messages per second, with one interrupted SSE record and reconnect each minute. The SSE queue hits the item limit and the second queue hits the byte limit. The driver checks both bounds after every pair and verifies numbering on the final snapshots. The Python wrapper reports retained text bytes and samples the Blood process RSS via Linux procfs. The peak child RSS can include the pre-exec launcher. These measurements exclude Chromium, GPU memory and the native UI.

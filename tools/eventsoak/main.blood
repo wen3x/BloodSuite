@@ -1,0 +1,66 @@
+/// Drive the same incremental parser and queues as the application with
+/// deterministic events. No HTTP service, clock adjustment or display needed.
+namespace eventsoak
+
+priv const RATE: u64 = 20
+priv const SECONDS: u64 = 8 * 3600
+
+priv fn within(log: events.Log, total: u64) -> bool {
+    log.bytes <= events.MAX_BYTES && log.len() <= events.MAX_MESSAGES
+        && log.evicted + log.len() == total && log.skipped == 0
+}
+
+priv fn ordered(capture: events.Capture, count: u64) -> bool {
+    if capture.items.len() == 0 { return false }
+    for i in 0..capture.items.len() {
+        if capture.items[i].number != capture.evicted + i + 1 { return false }
+    }
+    capture.items[capture.items.len() - 1].number == count
+}
+
+priv fn run(wall: bool, seconds: u64) -> u8 needs { std.sys.Clock, std.sys.Stdio } {
+    let p = events.Sse.new()
+    let sse = events.Log.new(.Sse)
+    let ws = events.Log.new(.WebSocket)
+    let chunk = std.text.repeat("abcd", 280)
+    let start = std.sys.Clock.now()
+    let reconnects = 0u64
+    for i in 0..seconds * RATE {
+        if i > 0 && i % (60 * RATE) == 0 {
+            p.feed("id: pending\ndata: partial", mut sse)
+            p.end(mut sse)
+            if p.last_id != "${i - 1}" { return 1 }
+            reconnects += 1
+        }
+        let total = i + 1
+        p.feed("id: $i\r", mut sse)
+        p.feed("\nevent: tick\r\ndata: sample $i\n\n", mut sse)
+        let direction = if i % 3 == 0 { events.Direction.Sent } else { events.Direction.Received }
+        ws.push(events.Message { name: "Text", data: "$i $chunk", direction, opcode: .Some(1) })
+        if !within(sse, total) || !within(ws, total) { return 1 }
+        if wall {
+            let due = start + total * (1_000_000_000 / RATE)
+            let now = std.sys.Clock.now()
+            if now < due { std.sys.Clock.sleep(std.time.nanos(due - now)) }
+        }
+        if total % (60 * RATE) == 0 || total == seconds * RATE {
+            let us = std.sys.Clock.now().saturating_sub(start) / 1000
+            let line = "$total $us $reconnects ${sse.len()} ${sse.bytes} ${ws.len()} ${ws.bytes}\n"
+            if (try std.sys.Stdio.write_out(line)) is .Err(_) { return 1 }
+        }
+    }
+    if !ordered(events.Log.freeze(move sse), seconds * RATE) { return 1 }
+    if !ordered(events.Log.freeze(move ws), seconds * RATE) { return 1 }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemEnv } {
+        let argument = std.sys.Env.arg(0) ?? "--simulate"
+        if argument == "--simulate" { return run(false, SECONDS) }
+        if argument == "--realtime" { return run(true, SECONDS) }
+        if argument == "--smoke" { return run(true, 2) }
+        std.sys.Stdio.eprintln("Expected --simulate, --realtime or --smoke")
+        2
+    }
+}

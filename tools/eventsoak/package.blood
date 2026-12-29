@@ -1,0 +1,5 @@
+Package {
+    name: "eventsoak"
+    entry: "eventsoak.main"
+    deps: [Dep { name: "events", caps: [] }]
+}

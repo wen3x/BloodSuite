@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Verify the two event buffers at 20 messages/s each for eight simulated or real hours."""
+import argparse
+import hashlib
+from pathlib import Path
+import resource
+import subprocess
+import time
+
+
+def resident_kib(pid):
+    try:
+        for line in Path(f'/proc/{pid}/status').read_text().splitlines():
+            if line.startswith('VmRSS:'):
+                return int(line.split()[1])
+    except (FileNotFoundError, ProcessLookupError):
+        pass
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--exe', type=Path, default=Path('build/eventsoak'))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--realtime', action='store_true', help='Run against the monotonic clock for eight hours')
+    mode.add_argument('--smoke', action='store_true', help='Exercise real timing for two seconds')
+    args = parser.parse_args()
+    flag = '--realtime' if args.realtime else '--smoke' if args.smoke else '--simulate'
+    seconds = 2 if args.smoke else 8 * 3600
+    print(flag, hashlib.sha256(args.exe.read_bytes()).hexdigest(), flush=True)
+    print('count_each elapsed_us reconnects sse_count sse_bytes ws_count ws_bytes rss_kib', flush=True)
+    before = time.monotonic()
+    peak = []
+    count = 0
+    with subprocess.Popen([args.exe.resolve(), flag], stdout=subprocess.PIPE, text=True) as proc:
+        for line in proc.stdout:
+            count, elapsed, reconnects, retained, size, frames, frame_size = map(int, line.split())
+            rss = resident_kib(proc.pid)
+            if rss is not None and count >= 12_000:
+                peak.append(rss)
+            print(line.rstrip(), rss if rss is not None else '-', flush=True)
+        if proc.wait() or count != seconds * 20 or reconnects != (count - 1) // 1200:
+            raise SystemExit('Incorrect event count, reconnect state or retained history')
+    if flag != '--simulate' and (elapsed < seconds * 1_000_000 or time.monotonic() - before < seconds):
+        raise SystemExit('The requested wall time did not elapse')
+    if peak:
+        print(f'After 10 stream minutes, sampled RSS {min(peak)}–{max(peak)} KiB')
+    print('Peak child RSS', resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, 'KiB')
+    print('OK')
+
+
+if __name__ == '__main__':
+    main()
