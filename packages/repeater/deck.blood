@@ -9,6 +9,20 @@ pub const MAX_REVISIONS: u64 = 32
 pub struct Ticket {
     tab: u64
     sequence: u64
+    http2: bool
+}
+
+pub struct Stream {
+    id: u32
+    connection: u64
+    request_fields: str
+    trace: str
+}
+
+pub struct Completion {
+    cart: store.Cart
+    response: wire.Response
+    stream: Option<Stream> = .None
 }
 
 pub struct Revision {
@@ -16,6 +30,7 @@ pub struct Revision {
     response: wire.Response
     elapsed_ms: f64
     number: u64
+    stream: Option<Stream> = .None
 }
 
 struct Pending {
@@ -34,6 +49,7 @@ pub struct Tab {
     position: u64 = 0
     count: u64 = 0
     delayed: bool = false
+    http2: bool = false
     pending: Option<Pending> = .None
     status: str = ""
 }
@@ -60,7 +76,10 @@ pub fn Deck.duplicate(mut d: Deck) -> bool {
     let source = "Copy of #${current.id}"
     let draft = current.draft.clone()
     let cart = current.cart
-    d.add(move draft, move source, cart)
+    let h2 = current.http2
+    if !d.add(move draft, move source, cart) { return false }
+    d.tabs[d.active].http2 = h2
+    true
 }
 
 pub fn Deck.close(mut d: Deck) {
@@ -88,6 +107,7 @@ pub fn Tab.select_revision(mut t: Tab, next: bool) {
 pub fn Tab.restore(mut t: Tab) {
     if t.position >= t.revisions.len() || t.busy() { return }
     t.draft = t.revisions[t.position].sent.clone()
+    t.http2 = t.revisions[t.position].stream is .Some(_)
     t.status = "Request restored"
 }
 
@@ -98,7 +118,7 @@ pub fn Deck.submit(mut d: Deck, now_ns: u64) -> Option<Ticket> {
     let problem = d.tabs[i].draft.issue()
     if problem != "" { d.tabs[i].status = problem.clone(); return .None }
     d.sequence += 1
-    let key = Ticket { tab: d.tabs[i].id, sequence: d.sequence }
+    let key = Ticket { tab: d.tabs[i].id, sequence: d.sequence, http2: d.tabs[i].http2 }
     let snapshot = d.tabs[i].draft.clone()
     d.tabs[i].pending = .Some(Pending { key, snapshot: move snapshot, started: now_ns })
     d.tabs[i].status = ""
@@ -112,10 +132,25 @@ pub fn Tab.cancel(mut t: Tab) {
     }
 }
 
-priv fn Tab.accepts(t: Tab, key: Ticket) -> bool { t.pending is .Some(task) && task.key == key }
+pub fn Tab.ticket(t: Tab) -> Option<Ticket> {
+    if t.pending is .Some(task) { return .Some(task.key) }
+    .None
+}
 
-priv fn Tab.finish(mut tab: Tab, key: Ticket, now_ns: u64) -> bool {
-    if !tab.accepts(key) { return false }
+pub fn Deck.waiting(d: Deck, key: Ticket) -> Option<u64> {
+    for i in 0..d.tabs.len() {
+        if d.tabs[i].ticket() == .Some(key) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Deck.commit(mut d: Deck, key: Ticket, now_ns: u64, move result: Completion) -> bool {
+    let .Some(i) = d.waiting(key) else { return false }
+    if key.http2 != (result.stream is .Some(_)) { return false }
+    d.tabs[i].record(now_ns, move result)
+}
+
+priv fn Tab.record(mut tab: Tab, now_ns: u64, move result: Completion) -> bool {
     let pending = std.mem.replace(mut tab.pending, .None)
     match move pending {
         .None => return false
@@ -123,10 +158,11 @@ priv fn Tab.finish(mut tab: Tab, key: Ticket, now_ns: u64) -> bool {
             if tab.revisions.len() == MAX_REVISIONS {
                 let .Ok(_) = try tab.revisions.remove(0) else { return false }
             }
-            let response = tab.cart.apply(snapshot)
+            let Completion { cart, response, stream } = move result
+            tab.cart = cart
             tab.count += 1
             tab.revisions.push(Revision {
-                sent: move snapshot, response: move response
+                sent: move snapshot, response: move response, stream: move stream
                 elapsed_ms: now_ns.saturating_sub(started).to_f64() / 1_000_000.0
                 number: tab.count
             })
@@ -137,8 +173,10 @@ priv fn Tab.finish(mut tab: Tab, key: Ticket, now_ns: u64) -> bool {
 }
 
 pub fn Deck.finish(mut d: Deck, key: Ticket, now_ns: u64) -> bool {
-    for tab in mut d.tabs {
-        if tab.id == key.tab { return tab.finish(key, now_ns) }
-    }
-    false
+    if key.http2 { return false }
+    let .Some(i) = d.waiting(key) else { return false }
+    let .Some(task) = d.tabs[i].pending else { return false }
+    let cart = d.tabs[i].cart
+    let response = cart.apply(task.snapshot)
+    d.commit(key, now_ns, Completion { cart, response: move response })
 }

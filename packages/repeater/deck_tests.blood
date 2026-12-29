@@ -84,3 +84,35 @@ test "paste a raw copy safely, preserving CRLF boundaries and JSON strings" {
         assert (try from_clipboard(bad)) is .Err(.BadRequest)
     }
 }
+
+priv fn stream_reply() -> Completion {
+    let cart = store.Cart.new()
+    let response = cart.apply(store.Draft {})
+    response.protocol = "HTTP/2"
+    Completion {
+        cart, response: move response
+        stream: .Some(Stream { id: 1, connection: 1, request_fields: ":method: POST", trace: "HEADERS" })
+    }
+}
+
+test "HTTP/2 replies must match the original transport, tab and send" {
+    let d = Deck {}
+    assert d.add(store.Draft {}, "", store.Cart.new())
+    d.tabs[0].http2 = true
+    let .Some(first) = d.submit(0) else { assert false; return }
+    assert first.http2 && d.waiting(first) == .Some(0)
+    assert !d.finish(first, 1)
+    assert !d.commit(first, 2, Completion { cart: store.Cart.new(), response: store.reply(200, "") })
+    d.tabs[0].cancel()
+    let .Some(second) = d.submit(3) else { assert false; return }
+    assert d.duplicate() && d.tabs[1].http2
+    assert !d.commit(first, 4, stream_reply())
+    assert d.tabs[0].busy() && d.tabs[0].cart == store.Cart.new()
+    assert d.commit(second, 5, stream_reply())
+    assert !d.commit(second, 6, stream_reply())
+    assert d.tabs[0].cart != d.tabs[1].cart && d.tabs[0].count == 1
+    assert d.tabs[0].revisions[0].stream is .Some(item) && item.trace == "HEADERS"
+    d.tabs[0].http2 = false
+    d.tabs[0].restore()
+    assert d.tabs[0].http2
+}
