@@ -1,0 +1,225 @@
+/// Ephemeral API editor. Keep one expanded operation and store only changed
+/// drafts when switching. Revisions share the immutable response definitions.
+namespace api
+
+pub const MAX_DRAFTS: u64 = 32
+pub const MAX_RUNS: u64 = 32
+
+pub struct Draft {
+    id: u64 = 0
+    target: str = ""
+    body: str = ""
+    reply: u64 = 0
+}
+
+pub struct Run {
+    number: u64
+    sent: Draft
+}
+
+pub struct Session {
+    name: str = ""
+    spec: Option<openapi.Spec> = .None
+    ids: Vec<u64> = []
+    query: str = ""
+    cursor: u64 = 0
+    selected: Option<u64> = .None
+    blueprint: Option<openapi.Blueprint> = .None
+    draft: Draft = Draft {}
+    priv saved: Vec<Draft> = []
+    priv runs: Vec<Run> = []
+    priv counter: u64 = 0
+    revision: u64 = 0
+    request: openapi.Check = openapi.Check {}
+    response: openapi.Check = openapi.Check {}
+    attempted: bool = false
+    problem: str = ""
+    request_preview: str = ""
+    response_preview: str = ""
+}
+
+pub fn Session.open(move name: str, move spec: openapi.Spec) -> Session {
+    let ids = spec.select("")
+    let s = Session { name: move name, ids: move ids, spec: .Some(move spec) }
+    s.select(0)
+    move s
+}
+
+pub fn Session.dirty(s: Session) -> bool {
+    let .Some(bp) = s.blueprint else { return false }
+    bp.target != s.draft.target || bp.body.text != s.draft.body || bp.preferred_reply != s.draft.reply
+}
+
+pub fn Session.changed(s: Session) -> u64 {
+    s.saved.len() + if s.dirty() { 1u64 } else { 0u64 }
+}
+
+pub fn Session.modified(s: Session, id: u64) -> bool {
+    if s.selected == .Some(id) { return s.dirty() }
+    for draft in s.saved { if draft.id == id { return true } }
+    false
+}
+
+priv fn preview(text: str, json: bool) -> str {
+    if json && text.len <= openapi.MAX_EXAMPLE {
+        if (try std.json.format_pretty(text)) is .Ok(pretty) {
+            if pretty.len <= openapi.MAX_EXAMPLE { return move pretty }
+        }
+    }
+    text.clone()
+}
+
+fn Session.invalidate(mut s: Session) {
+    s.request = openapi.Check {}
+    s.response = openapi.Check {}
+    s.problem = ""
+    s.attempted = false
+    s.revision = 0
+    s.response_preview = ""
+}
+
+fn Session.refresh(mut s: Session) {
+    s.invalidate()
+    if s.blueprint is .Some(bp) { s.request_preview = preview(s.draft.body, bp.body.json()) }
+    else { s.request_preview = "" }
+}
+
+pub fn Session.reset(mut s: Session) {
+    let .Some(bp) = s.blueprint else { return }
+    s.draft = Draft {
+        id: s.draft.id, target: bp.target.clone(), body: bp.body.text.clone(), reply: bp.preferred_reply
+    }
+    s.refresh()
+}
+
+pub fn Session.select(mut s: Session, pos: u64) {
+    if pos >= s.ids.len() { return }
+    s.cursor = pos
+    let id = s.ids[pos]
+    if s.selected == .Some(id) { return }
+    if s.dirty() {
+        let old = move s.draft
+        s.draft = Draft {}
+        s.saved.push(move old)
+    }
+    s.selected = .Some(id)
+    s.draft = Draft { id }
+    s.blueprint = .None
+    s.refresh()
+    let .Some(spec) = s.spec else { return }
+    let result = try spec.describe(id)
+    match move result {
+        .Err(reason) => s.problem = reason.message()
+        .Ok(view) => {
+            s.blueprint = .Some(move view)
+            for i in 0..s.saved.len() {
+                if s.saved[i].id == id {
+                    s.draft = s.saved.swap_remove(i) ?? Draft { id }
+                    s.refresh()
+                    return
+                }
+            }
+            s.reset()
+        }
+    }
+}
+
+pub fn Session.filter(mut s: Session, move query: str) {
+    let .Some(spec) = s.spec else { return }
+    s.query = move query
+    s.ids = spec.select(s.query)
+    s.cursor = 0
+    if s.selected is .Some(id) {
+        for i in 0..s.ids.len() {
+            if s.ids[i] == id { s.cursor = i; return }
+        }
+    }
+    // Zero matches must not discard the editor while a filter is being typed.
+    if s.ids.len() > 0 { s.select(0) }
+}
+
+fn Session.editable(mut s: Session) -> bool {
+    if s.blueprint is .None { return false }
+    if s.saved.len() >= MAX_DRAFTS {
+        s.problem = "Reset one of the $MAX_DRAFTS edited operations before changing another."
+        return false
+    }
+    true
+}
+
+pub fn Session.set_target(mut s: Session, move path: str) {
+    if !s.editable() { return }
+    if path.len > openapi.MAX_TARGET { s.problem = "Target exceeds 8 KiB"; return }
+    if s.draft.target == path { return }
+    s.draft.target = move path
+    s.invalidate()
+}
+
+pub fn Session.set_body(mut s: Session, move text: str) {
+    if !s.editable() { return }
+    if text.len > openapi.MAX_EXAMPLE { s.problem = "Body exceeds 64 KiB"; return }
+    if s.draft.body == text { return }
+    s.draft.body = move text
+    s.refresh()
+}
+
+pub fn Session.choose_reply(mut s: Session, next: bool) {
+    if !s.editable() { return }
+    let .Some(bp) = s.blueprint else { return }
+    let count = bp.replies.len()
+    if count < 2 { return }
+    let shift = if next { 1u64 } else { count - 1 }
+    s.draft.reply = (s.draft.reply + shift) % count
+    s.invalidate()
+}
+
+pub fn Session.succeeded(s: Session) -> bool { s.attempted && s.request.ok() }
+
+priv fn Session.review(mut s: Session) -> bool {
+    let .Some(spec) = s.spec else { return false }
+    let .Some(bp) = s.blueprint else { return false }
+    s.attempted = true
+    s.request = spec.check_request(bp, s.draft.target, s.draft.body)
+    if !s.request.ok() { return false }
+    if s.draft.reply < bp.replies.len() {
+        let body = bp.replies[s.draft.reply].body
+        s.response = spec.check_body(body, body.text, .Response)
+        s.response_preview = preview(body.text, body.json())
+    }
+    true
+}
+
+pub fn Session.run(mut s: Session) {
+    if s.blueprint is .None { return }
+    s.invalidate()
+    if !s.review() { return }
+    s.counter += 1
+    s.revision = s.counter
+    if s.runs.len() == MAX_RUNS && (try s.runs.remove(0)) is .Err(_) {
+        s.problem = "Unable to rotate the run history."
+        return
+    }
+    s.runs.push(Run { number: s.counter, sent: s.draft.clone() })
+}
+
+pub fn Session.run_count(s: Session) -> u64 {
+    let n = 0u64
+    for run in s.runs { if run.sent.id == s.draft.id { n += 1 } }
+    n
+}
+
+pub fn Session.restore(mut s: Session, next: bool) {
+    if !s.editable() { return }
+    let found: Option<u64> = .None
+    for i in 0..s.runs.len() {
+        if s.runs[i].sent.id != s.draft.id { continue }
+        if next {
+            if s.runs[i].number > s.revision { found = .Some(i); break }
+        } else if s.revision == 0 || s.runs[i].number < s.revision { found = .Some(i) }
+    }
+    let .Some(i) = found else { return }
+    s.draft = s.runs[i].sent.clone()
+    s.refresh()
+    s.revision = s.runs[i].number
+    let _ = s.review()
+}

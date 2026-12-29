@@ -1,0 +1,83 @@
+/// Transfer data into a local draft explicitly. Omit authority, userinfo,
+/// fragments, cookies and all headers even if the source inspector reveals them.
+namespace api
+
+@derive(Copy, Eq)
+pub enum Transfer { Ready, NoFile, NoRoute, Changed, Full, Body, Target, Definition }
+
+pub fn Transfer.message(t: Transfer) -> str {
+    match t {
+        .Ready => "Copied into API"
+        .NoFile => "Open an OpenAPI file first."
+        .NoRoute => "No matching operation in this API."
+        .Changed => "A draft exists for that operation. Confirm to replace it."
+        .Full => "Reset a changed operation before importing another."
+        .Body => "Use UTF-8 text or JSON up to 64 KiB."
+        .Target => "Use a recorded HTTP path up to 8 KiB."
+        .Definition => "The matching operation cannot be resolved."
+    }
+}
+
+pub fn compact(text: str) -> Option<str> {
+    if text.len > openapi.MAX_EXAMPLE { return .None }
+    if !text.contains("\n") && !text.contains("\r") { return .Some(text.clone()) }
+    let .Ok(value) = try std.json.decode_value_bytes(text, 32) else { return .None }
+    let raw = value.encode()
+    if raw.len > openapi.MAX_EXAMPLE { return .None }
+    .Some(move raw)
+}
+
+priv fn body_text(body: wire.Body) -> Option<str> {
+    let .Some(raw) = body.content else { return .Some("") }
+    if body.encoding == "" { return compact(raw) }
+    if body.encoding != "base64" || raw.len > 90_000 { return .None }
+    let .Ok(text) = try wire.decode(.Base64, raw) else { return .None }
+    compact(text)
+}
+
+@derive(Copy)
+pub struct ImportOptions {
+    include_query: bool = false
+    replace: bool = false
+}
+
+pub fn Session.adopt(mut s: Session, req: wire.Request, options: ImportOptions) -> Transfer {
+    let .Some(spec) = s.spec else { return .NoFile }
+    if req.url.len > 65_536 { return .Target }
+    let .Ok(url) = try std.url.parse_view(req.url) else { return .Target }
+    if url.scheme != "http" && url.scheme != "https" { return .Target }
+    let target = url.path.to_owned()
+    if options.include_query && url.query is .Some(query) {
+        target.push("?")
+        target.push(query)
+    }
+    if target.len > openapi.MAX_TARGET { return .Target }
+    let .Some(id) = spec.find_operation(req.method, target) else { return .NoRoute }
+    let .Some(body) = body_text(req.body) else { return .Body }
+    let modified = s.modified(id)
+    if modified && !options.replace { return .Changed }
+    if !modified && s.changed() >= MAX_DRAFTS { return .Full }
+    if (try spec.describe(id)) is .Err(_) { return .Definition }
+    s.filter("")
+    s.select(id)
+    s.reset()
+    s.set_target(move target)
+    s.set_body(move body)
+    .Ready
+}
+
+pub fn Session.request_text(s: Session) -> str {
+    let .Some(bp) = s.blueprint else { return "" }
+    let text = "${bp.method} ${s.draft.target} HTTP/1.1\r\n"
+    if bp.body.mime != "" { text.push("Content-Type: ${bp.body.mime}\r\n") }
+    if s.draft.body != "" || bp.required { text.push("Content-Length: ${s.draft.body.len}\r\n") }
+    text.push("\r\n")
+    text.push(s.draft.body)
+    move text
+}
+
+pub fn Session.reply_text(s: Session) -> str {
+    let .Some(bp) = s.blueprint else { return "" }
+    if !s.succeeded() || s.draft.reply >= bp.replies.len() { return "" }
+    bp.replies[s.draft.reply].body.text.clone()
+}

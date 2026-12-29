@@ -1,0 +1,152 @@
+namespace api
+
+priv fn two_notes() -> Session fails { openapi.Error } {
+    let source = r#"openapi: 3.1.0
+paths:
+  /notes:
+    post:
+      summary: Write note
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: {type: string, minLength: 1, example: Text}
+      responses:
+        '201':
+          description: Written
+          content:
+            application/json:
+              example: {id: 42}
+        '400':
+          description: Invalid
+          content:
+            text/plain:
+              example: Invalid title
+    get:
+      operationId: findNotes
+      responses:
+        '204': {description: Empty}
+  /unsupported:
+    get:
+      requestBody: {$ref: 'external.yml'}
+"#
+    let spec = openapi.parse(source)?
+    Session.open("Notes", move spec)
+}
+
+test "keep edits, selected status and past runs across filters and operation changes" {
+    let s = two_notes()?
+    assert s.ids.len() == 3 && s.selected == .Some(0)
+    assert !s.dirty() && s.request_preview.contains("Text")
+    s.run()
+    assert s.succeeded() && s.revision == 1 && s.response_preview.contains("42")
+    s.set_body(r#"{"title":"Встреча в пятницу"}"#)
+    s.choose_reply(false)
+    assert s.dirty() && !s.attempted && s.response_preview == ""
+    s.run()
+    assert s.revision == 2 && s.response_preview == "Invalid title" && s.run_count() == 2
+    s.filter("findNotes")
+    assert s.selected == .Some(1) && s.changed() == 1 && s.modified(0)
+    s.set_target("/notes?limit=1")
+    s.run()
+    assert s.succeeded() && s.revision == 3 && s.run_count() == 1
+    s.filter("absent")
+    assert s.ids.len() == 0 && s.draft.target == "/notes?limit=1"
+    s.filter("POST")
+    assert s.draft.body.contains("Встреча") && s.draft.reply == 1 && s.changed() == 2
+    s.restore(false)
+    assert s.revision == 2
+    s.restore(false)
+    assert s.revision == 1 && s.response_preview.contains("42") && !s.dirty()
+    s.restore(true)
+    assert s.revision == 2 && s.dirty()
+    s.reset()
+    assert s.changed() == 1 && !s.attempted
+}
+
+test "failed checks keep the draft, clear stale output and never add a revision" {
+    let s = two_notes()?
+    s.run()
+    s.set_body("{}")
+    s.run()
+    assert !s.succeeded() && s.request.problem == "Body/title is required"
+    assert s.run_count() == 1 && s.response_preview == "" && s.draft.body == "{}"
+    s.set_body(std.text.repeat("x", openapi.MAX_EXAMPLE + 1))
+    assert s.problem != "" && s.draft.body == "{}"
+    s.select(2)
+    assert s.problem == openapi.Error.ExternalReference.message() && s.blueprint is .None
+    s.select(0)
+    assert s.draft.body == "{}" && s.problem == ""
+    s.reset()
+    s.run()
+    assert s.succeeded() && s.run_count() == 2
+}
+
+test "retain only the latest 32 local runs and never silently drop a changed operation" {
+    let routes = "openapi: 3.1.0\npaths:\n"
+    for i in 0..MAX_DRAFTS + 2 { routes.push("  /note-$i: {get: {}}\n") }
+    let spec = openapi.parse(routes)?
+    let s = Session.open("wide", move spec)
+    for i in 0..MAX_RUNS + 3 {
+        s.set_target("/note-0?v=$i")
+        s.run()
+    }
+    assert s.run_count() == MAX_RUNS
+    for _ in 0..MAX_RUNS { s.restore(false) }
+    assert s.revision == 4 && s.draft.target == "/note-0?v=3"
+    for i in 1..MAX_DRAFTS {
+        s.select(i)
+        s.set_target("/note-$i?change=ok")
+    }
+    s.select(MAX_DRAFTS)
+    s.set_target("/should-not-overwrite")
+    assert s.problem != "" && s.changed() == MAX_DRAFTS
+    s.select(0)
+    assert s.draft.target == "/note-0?v=3"
+    s.reset()
+    s.select(MAX_DRAFTS)
+    s.set_target("/edited")
+    assert s.draft.target == "/edited" && s.changed() == MAX_DRAFTS
+}
+
+test "adopt a selected HAR body locally and guard edited drafts against accidental overwrite" {
+    let s = two_notes()?
+    let req = wire.Request {
+        method: "POST", url: "https://user:pass@example.test/notes?lang=de#ignore"
+        headers: [wire.Header { name: "Cookie", value: "private" }]
+        body: wire.Body {
+            content: .Some(wire.encode(.Base64, "{\n  \"title\": \"Кот\"\n}")), encoding: "base64"
+        }
+    }
+    s.filter("findNotes")
+    assert s.adopt(req, ImportOptions {}) == .Ready
+    assert s.draft.target == "/notes" && s.draft.body == r#"{"title":"Кот"}"#
+    assert s.request_text() == "POST /notes HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 18\r\n\r\n{\"title\":\"Кот\"}"
+    assert s.reply_text() == ""
+    s.run()
+    assert s.reply_text() == r#"{"id":42}"#
+    s.set_body("{}")
+    s.select(1)
+    assert s.adopt(req, ImportOptions {}) == .Changed && s.selected == .Some(1)
+    assert s.adopt(req, ImportOptions { include_query: true, replace: true }) == .Ready
+    assert s.draft.target == "/notes?lang=de" && s.runs.len() == 1
+}
+
+test "failed transfers do not change the active operation or filter" {
+    let s = two_notes()?
+    s.filter("findNotes")
+    let req = wire.Request {
+        method: "POST", url: "https://example.test/other"
+        body: wire.Body { encoding: "base64", content: .Some("invalid") }
+    }
+    assert s.adopt(req, ImportOptions {}) == .NoRoute
+    req.url = "https://api.example.test/notes"
+    assert s.adopt(req, ImportOptions {}) == .Body
+    req.url = "file:///notes"
+    assert s.adopt(req, ImportOptions {}) == .Target
+    assert s.selected == .Some(1) && s.query == "findNotes"
+}
