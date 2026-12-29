@@ -56,6 +56,33 @@ class Window:
         return url
 
 
+def exercise_repeater(window):
+    def response_total():
+        return json.loads(window.copy(1170, 149))['total']
+
+    window.key('ctrl+r')
+    window.key('ctrl+Return')
+    time.sleep(0.45)
+    require(response_total(), 147)
+    window.click(243, 316)
+    window.key('End', 'Left', 'BackSpace', '1')
+    window.key('ctrl+Return')
+    time.sleep(0.45)
+    require(response_total(), 196)
+
+    window.click(652, 734)  # Previous run
+    require(response_total(), 147)
+    window.click(1150, 734)  # Use request
+    earlier = window.copy(558, 149)
+    require(json.loads(earlier.splitlines()[-1]), {'productId': 18, 'quantity': 3})
+    window.click(724, 734)  # Next run
+    require(response_total(), 196)
+    window.click(193, 708)  # Delay 2 s
+    window.key('ctrl+Return', 'Escape')
+    window.key('ctrl+4')
+    print('Reused the paused request, browsed both runs and cancelled a delayed send')
+
+
 def exercise(window, page):
     window.key('ctrl+4')
     url = window.start_lab()
@@ -75,6 +102,7 @@ def exercise(window, page):
     window.key('End', 'Left', 'BackSpace', '3')
     edited = window.copy(560, 205)
     require(json.loads(edited.splitlines()[-1]), {'productId': 18, 'quantity': 3})
+    exercise_repeater(window)
     expect(status).to_have_text('Waiting for BloodSuite…')
     window.key('ctrl+Return')
     expect(status).to_have_text('HTTP 201')
@@ -107,6 +135,10 @@ def exercise(window, page):
     expect(status).to_have_text('HTTP 200')
     expect(total).to_have_text('€0')
     print('Verified the original request and a clean restart')
+
+    window.key('ctrl+5')
+    require(json.loads(window.copy(1170, 149))['total'], 196)
+    print('Verified that cancellation left Repeater unchanged')
 
 
 def main():
