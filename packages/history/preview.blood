@@ -49,7 +49,7 @@ priv fn pretty(text: str) -> str {
 }
 
 /// HTTP origin-form excludes userinfo, authority and URL fragments even on reveal.
-priv fn target(row: Row, reveal: bool) -> str {
+fn target(row: Row, reveal: bool) -> str {
     if row.route.host != "" && (try std.url.parse_view(row.record.request.url)) is .Ok(url) {
         let out = clip(url.path, PREVIEW_BYTES)
         if reveal && url.query is .Some(query) && out.len < PREVIEW_BYTES {

@@ -1,0 +1,44 @@
+namespace history
+
+test "include TLS inside the connection duration and distinguish missing from zero" {
+    let t = wire.Timings { blocked: 0.0, connect: 15.0, tls: 10.0, send: 2.0, wait: 3.0, receive: 1.0 }
+    let chart = timeline(t, 20.0)
+    assert chart.spans.len() == 6 && chart.extent == 21.0
+    assert chart.spans[0].phase == .Blocked && chart.spans[0].duration == 0.0
+    assert chart.spans[2].phase == .Tls && chart.spans[2].start == 5.0
+    assert chart.spans[3].phase == .Send && chart.spans[3].start == 15.0
+    assert timeline(t, 30.0).extent == 30.0
+    assert timeline(wire.Timings {}, -1.0).spans.len() == 0
+}
+
+test "outliers cannot produce negative or unbounded chart geometry" {
+    let t = wire.Timings { blocked: 2.0, connect: 1.0, tls: 4.0, send: 0.0, wait: 1.0e200, receive: -5.0 }
+    let chart = timeline(t, 1.0e150)
+    assert chart.extent == 6.0 && chart.spans.len() == 4
+    assert chart.spans[2].start == 2.0 && chart.spans[3].start == 3.0
+    let tls = timeline(wire.Timings { tls: 50.0, wait: 1.0 }, -1.0)
+    assert tls.extent == 51.0
+}
+
+test "protocol search matches aliases and does not invent stream IDs" {
+    let items: Vec<wire.Exchange> = []
+    for protocol in ["HTTP/2.0", "HTTP/1.1", "h3", "h2"] {
+        items.push(wire.Exchange {
+            request: wire.Request { method: "GET", url: "https://user:p@localhost:4000/test%20a?query=private#frag" }
+            response: wire.Response { status: 204, protocol: protocol.clone() }
+        })
+    }
+    items[3].stream_id = .Some(7)
+    let rows = prepare(move items)
+    assert select(rows, "h2", .All, .{}) == [0u64, 3u64]
+    assert select(rows, "HTTP/2", .All, .{}) == [0u64, 3u64]
+    assert select(rows, "h3", .All, .{}) == [2u64]
+    assert select(rows, "", .All, column: .Protocol) == [1u64, 0u64, 3u64, 2u64]
+    let text = details(rows[0], false)
+    assert text.contains(":authority   localhost:4000") && text.contains(":scheme      https")
+    assert text.contains(":path        /test%20a") && text.contains(":status      204")
+    assert !text.contains("private") && !text.contains("Stream") && !text.contains("user:p")
+    let shown = details(rows[3], true)
+    assert shown.contains("Stream     7") && shown.contains("?query=private") && !shown.contains("frag")
+    assert !details(rows[1], false).contains("pseudo-headers")
+}

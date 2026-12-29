@@ -1,0 +1,75 @@
+namespace history
+
+@derive(Copy, Eq)
+pub enum Phase { Blocked, Dns, Connect, Tls, Send, Wait, Receive }
+
+@derive(Copy)
+pub struct Span {
+    phase: Phase
+    start: f64
+    duration: f64
+}
+
+pub struct Timeline {
+    spans: Vec<Span> = []
+    extent: f64 = 0.0
+}
+
+priv fn valid_ms(value: f64) -> bool { value >= 0.0 && value <= 86_400_000.0 && std.f64.is_finite(value) }
+
+/// Keep the exporter total separate from the chart. HAR phase rounding and
+/// omitted fields can make the total differ from the sum. TLS overlaps connect.
+pub fn timeline(t: wire.Timings, reported: f64) -> Timeline {
+    let graph = Timeline {}
+    let cursor = 0.0
+    for phase in [Phase.Blocked, Phase.Dns, Phase.Connect, Phase.Tls, Phase.Send, Phase.Wait, Phase.Receive] {
+        let duration = match phase {
+            .Blocked => t.blocked
+            .Dns => t.dns
+            .Connect => t.connect
+            .Tls => t.tls
+            .Send => t.send
+            .Wait => t.wait
+            .Receive => t.receive
+        }
+        if !valid_ms(duration) { continue }
+        let start = cursor
+        if phase == .Tls && valid_ms(t.connect) {
+            start = cursor - std.f64.min(t.connect, duration)
+        } else {
+            cursor += duration
+        }
+        graph.extent = std.f64.max(graph.extent, start + duration)
+        graph.spans.push(Span { phase, start, duration })
+    }
+    if valid_ms(reported) { graph.extent = std.f64.max(graph.extent, reported) }
+    move graph
+}
+
+priv fn recorded(text: str) -> str {
+    if text == "" { "—" } else { clip(text, 96) }
+}
+
+/// Metadata for the selected exchange. Only reconstruct what is derivable
+/// from the recorded fields. The original header list stays in Headers.
+pub fn details(row: Row, reveal: bool) -> str {
+    let ex = row.record
+    let out = "Request    ${recorded(ex.request.protocol)}\nResponse   ${recorded(ex.response.protocol)}"
+    out.push("\nStarted    ${recorded(ex.started)}")
+    out.push("\nConnection ${recorded(ex.connection)}")
+    if ex.stream_id is .Some(id) { out.push("\nStream     $id") }
+    if row.protocol == .Http2 || row.protocol == .Http3 {
+        out.push("\n\nDerived pseudo-headers\n")
+        let method = clip(ex.request.method, 32)
+        out.push(":method      $method\n")
+        if row.route.host != "" && (try std.url.parse_view(ex.request.url)) is .Ok(url) {
+            out.push(":authority   ${clip(row.route.host, 128)}\n")
+            if method != "CONNECT" {
+                out.push(":scheme      ${clip(url.scheme, 16)}\n")
+                out.push(":path        ${clip(target(row, reveal), 1024)}\n")
+            }
+        }
+        if ex.response.status != 0 { out.push(":status      ${ex.response.status}") }
+    }
+    move out
+}

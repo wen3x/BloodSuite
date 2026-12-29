@@ -2,7 +2,7 @@
 namespace history
 
 @derive(Copy, Eq)
-pub enum Column { Number, Method, Host, Path, Status, Duration }
+pub enum Column { Number, Method, Host, Path, Protocol, Status, Duration }
 
 @derive(Copy, Eq)
 pub enum Filter { All, Success, Redirect, ClientError, ServerError, Failed, Marked }
@@ -16,6 +16,7 @@ pub struct Order {
 pub struct Row {
     record: wire.Exchange
     route: wire.Route
+    protocol: wire.Version
     search: str
     original: str = ""
     marked: bool = false
@@ -24,8 +25,10 @@ pub struct Row {
 
 pub fn Row.from_record(move record: wire.Exchange) -> Row {
     let route = wire.route(record.request.url)
-    let search = std.text.lower("${record.request.method} ${route.host} ${route.path} ${record.response.status} ${record.response.body.mime}")
-    Row { record: move record, route: move route, search: move search }
+    let protocol = record.version()
+    let tag = match protocol { .Http2 => "http/2 h2", .Http3 => "http/3 h3", .Unknown => "", _ => protocol.label() }
+    let search = std.text.lower("${record.request.method} ${route.host} ${route.path} ${record.response.status} ${record.response.body.mime} $tag")
+    Row { record: move record, route: move route, protocol, search: move search }
 }
 
 pub fn prepare(move messages: Vec<wire.Exchange>) -> Vec<Row> {
@@ -47,12 +50,17 @@ priv fn matches(row: Row, filter: Filter) -> bool {
     }
 }
 
+priv fn rank(version: wire.Version) -> u64 {
+    match version { .Unknown => 0, .Http10 => 1, .Http11 => 2, .Http2 => 3, .Http3 => 4 }
+}
+
 priv fn compare(a: Row, b: Row, column: Column) -> std.Ordering {
     match column {
         .Number => .Equal
         .Method => a.record.request.method.cmp(b.record.request.method)
         .Host => a.route.host.cmp(b.route.host)
         .Path => a.route.path.cmp(b.route.path)
+        .Protocol => rank(a.protocol).cmp(rank(b.protocol))
         .Status => a.record.response.status.cmp(b.record.response.status)
         .Duration => {
             let x = a.record.duration_ms
