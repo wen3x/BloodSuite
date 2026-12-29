@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Exercise the actual Linux window against its local Chromium fixture."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess as sub
+import sys
+import tempfile
+import time
+
+from playwright.sync_api import expect, sync_playwright
+
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / 'build/bloodsuite'
+
+
+def run(*args, timeout=5):
+    return sub.check_output([str(arg) for arg in args], text=True, timeout=timeout).strip()
+
+
+def require(actual, expected):
+    if actual != expected:
+        raise AssertionError(f'Expected {expected!r}, got {actual!r}')
+
+
+class Window:
+    def __init__(self):
+        self.id = run('xdotool', 'search', '--sync', '--onlyvisible', '--name', 'BloodSuite', timeout=20).splitlines()[0]
+        self.focus()
+        time.sleep(0.6)
+
+    def focus(self):
+        run('xdotool', 'windowfocus', self.id)
+
+    def key(self, *keys):
+        run('xdotool', 'key', '--delay', '30', *keys)
+        time.sleep(0.18)
+
+    def click(self, x, y):
+        run('xdotool', 'mousemove', '--window', self.id, x, y, 'click', '1')
+        time.sleep(0.2)
+
+    def copy(self, x, y):
+        self.click(x, y)
+        return run('xclip', '-selection', 'clipboard', '-o', timeout=3)
+
+    def start_lab(self):
+        self.click(395, 555)
+        time.sleep(0.5)
+        url = self.copy(366, 82)
+        if not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}/', url):
+            raise AssertionError('The lab did not copy a loopback URL')
+        return url
+
+
+def exercise(window, page):
+    window.key('ctrl+4')
+    url = window.start_lab()
+    require(page.goto(url).status, 200)
+    expect(page).to_have_title('Store API · BloodSuite')
+    window.focus()
+    status, total = page.locator('#status'), page.locator('#total')
+    orbit, zenith = page.locator('[data-product="18"]'), page.locator('[data-product="42"]')
+
+    def request(button):
+        button.click()
+        expect(status).to_have_text('Waiting for BloodSuite…')
+        time.sleep(0.35)
+
+    request(orbit)
+    window.click(215, 380)
+    window.key('End', 'Left', 'BackSpace', '3')
+    edited = window.copy(560, 205)
+    require(json.loads(edited.splitlines()[-1]), {'productId': 18, 'quantity': 3})
+    expect(status).to_have_text('Waiting for BloodSuite…')
+    window.key('ctrl+Return')
+    expect(status).to_have_text('HTTP 201')
+    expect(total).to_have_text('€147')
+    print('Edited and forwarded a paused request')
+
+    request(zenith)
+    window.click(239, 730)
+    expect(status).to_have_text('HTTP 499')
+    window.click(214, 132)  # Changes only
+    page.locator('#refresh').click()
+    expect(status).to_have_text('HTTP 200')
+    expect(total).to_have_text('€147')
+    window.click(290, 132)  # Off
+    zenith.click()
+    expect(status).to_have_text('HTTP 201')
+    expect(total).to_have_text('€239')
+    print('Cancelled a write and verified both pass-through modes')
+
+    window.click(1082, 82)
+    window.key('Home')
+    window.click(546, 367)
+    original = window.copy(572, 328)
+    require(json.loads(original.splitlines()[-1]), {'productId': 18, 'quantity': 2})
+    window.key('ctrl+4')
+    window.click(1175, 82)
+    time.sleep(0.6)
+    require(page.goto(window.start_lab()).status, 200)
+    page.locator('#refresh').click()
+    expect(status).to_have_text('HTTP 200')
+    expect(total).to_have_text('€0')
+    print('Verified the original request and a clean restart')
+
+
+def main():
+    if len(sys.argv) == 1:
+        # Keep every click and clipboard operation confined to a fresh X server.
+        os.execvp('xvfb-run', ['xvfb-run', '-a', '-s', '-screen 0 1400x950x24',
+                              sys.executable, __file__, '--isolated'])
+    if sys.argv[1:] != ['--isolated']:
+        raise SystemExit('Run scripts/test-browser-lab without arguments')
+    with tempfile.TemporaryDirectory(prefix='bloodsuite-test-') as tmp:
+        env = dict(os.environ, XDG_CONFIG_HOME=tmp, XDG_RUNTIME_DIR=tmp)
+        env.pop('WAYLAND_DISPLAY', None)
+        with sub.Popen([APP, '--demo'], cwd=ROOT, env=env) as app:
+            try:
+                window = Window()
+                with sync_playwright() as pw:
+                    browser = pw.chromium.launch(executable_path=shutil.which('chromium'), headless=True)
+                    page = browser.new_page(viewport={'width': 1270, 'height': 790})
+                    try:
+                        page.set_default_timeout(10000)
+                        exercise(window, page)
+                    except Exception:
+                        page.screenshot(path=str(ROOT / 'build/lab-error.png'))
+                        raise
+                    finally:
+                        browser.close()
+                window.key('ctrl+q')
+                require(app.wait(timeout=8), 0)
+            finally:
+                if app.poll() is None:
+                    app.terminate()
+
+
+if __name__ == '__main__':
+    main()

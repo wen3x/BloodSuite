@@ -51,3 +51,9 @@ The initial development build used Blood 0.0.26 on an x86-64 Linux guest with an
 | 100,000 | 28,477,817 | 1,714.80 ms | 15.46 ms |
 
 The monotonic timer covers reading, decoding, indexing and the first pair of previews. Filtering covers one substring search over the resulting history. Process startup, window setup, rendering and persistent project storage are outside the timed interval. Real browsers can produce much larger or more deeply nested entries.
+
+## Browser and native window smoke test
+
+After a development build, run `scripts/test-browser-lab` from the checkout. This optional integration test needs Xvfb, xauth, xdotool, xclip, Chromium, Python 3 and the Python Playwright package. None are required for normal desktop use. The script starts a private X server, gives BloodSuite a temporary configuration directory and launches an isolated headless Chromium session. Its only application traffic goes to the store URL copied from the test window.
+
+The test checks editing and forwarding, cancelling a second order, allowing reads, switching pausing off, copying the original request, restarting the lab and confirming an empty cart. Pointer coordinates assume the default 1230 × 812 window at 1× scaling. Update the coordinates if the layout moves. Run `scripts/verify --render` separately to cover the full Blood test suite.
