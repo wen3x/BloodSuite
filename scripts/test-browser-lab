@@ -1,52 +1,16 @@
 #!/usr/bin/env python3
 """Exercise the actual Linux window against its local Chromium fixture."""
 import json
-import os
-from pathlib import Path
 import re
 import shutil
-import subprocess as sub
-import sys
-import tempfile
 import time
 
 from playwright.sync_api import expect, sync_playwright
 
-
-ROOT = Path(__file__).resolve().parents[1]
-APP = ROOT / 'build/bloodsuite'
+from x11_support import ROOT, Window, application, isolate, require
 
 
-def run(*args, timeout=5):
-    return sub.check_output([str(arg) for arg in args], text=True, timeout=timeout).strip()
-
-
-def require(actual, expected):
-    if actual != expected:
-        raise AssertionError(f'Expected {expected!r}, got {actual!r}')
-
-
-class Window:
-    def __init__(self):
-        self.id = run('xdotool', 'search', '--sync', '--onlyvisible', '--name', 'BloodSuite', timeout=20).splitlines()[0]
-        self.focus()
-        time.sleep(0.6)
-
-    def focus(self):
-        run('xdotool', 'windowfocus', self.id)
-
-    def key(self, *keys):
-        run('xdotool', 'key', '--delay', '30', *keys)
-        time.sleep(0.18)
-
-    def click(self, x, y):
-        run('xdotool', 'mousemove', '--window', self.id, x, y, 'click', '1')
-        time.sleep(0.2)
-
-    def copy(self, x, y):
-        self.click(x, y)
-        return run('xclip', '-selection', 'clipboard', '-o', timeout=3)
-
+class LabWindow(Window):
     def start_lab(self):
         self.click(395, 555)
         time.sleep(0.5)
@@ -166,34 +130,19 @@ def exercise(window, page):
 
 
 def main():
-    if len(sys.argv) == 1:
-        # Keep every click and clipboard operation confined to a fresh X server.
-        os.execvp('xvfb-run', ['xvfb-run', '-a', '-s', '-screen 0 1400x950x24',
-                              sys.executable, __file__, '--isolated'])
-    if sys.argv[1:] != ['--isolated']:
-        raise SystemExit('Run scripts/test-browser-lab without arguments')
-    with tempfile.TemporaryDirectory(prefix='bloodsuite-test-') as tmp:
-        env = dict(os.environ, XDG_CONFIG_HOME=tmp, XDG_RUNTIME_DIR=tmp)
-        env.pop('WAYLAND_DISPLAY', None)
-        with sub.Popen([APP, '--demo'], cwd=ROOT, env=env) as app:
+    isolate(__file__)
+    with application('--demo', window_type=LabWindow) as window:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=shutil.which('chromium'), headless=True)
+            page = browser.new_page(viewport={'width': 1270, 'height': 790})
             try:
-                window = Window()
-                with sync_playwright() as pw:
-                    browser = pw.chromium.launch(executable_path=shutil.which('chromium'), headless=True)
-                    page = browser.new_page(viewport={'width': 1270, 'height': 790})
-                    try:
-                        page.set_default_timeout(10000)
-                        exercise(window, page)
-                    except Exception:
-                        page.screenshot(path=str(ROOT / 'build/lab-error.png'))
-                        raise
-                    finally:
-                        browser.close()
-                window.key('ctrl+q')
-                require(app.wait(timeout=8), 0)
+                page.set_default_timeout(10000)
+                exercise(window, page)
+            except Exception:
+                page.screenshot(path=str(ROOT / 'build/lab-error.png'))
+                raise
             finally:
-                if app.poll() is None:
-                    app.terminate()
+                browser.close()
 
 
 if __name__ == '__main__':
