@@ -81,7 +81,7 @@ priv fn orbit() -> Item { Item { id: 18, name: "Orbit", price: 49, stock: 7 } }
 priv fn zenith() -> Item { Item { id: 42, name: "Zenith", price: 92, stock: 4 } }
 
 pub fn Draft.request(d: Draft, port: u16) -> wire.Request {
-    let host = "127.0.0.1:$port"
+    let host = if port == 0 { "store.test" } else { "127.0.0.1:$port" }
     let headers: Vec<wire.Header> = [wire.Header { name: "Host", value: host.clone() }, wire.Header { name: "Accept", value: "application/json" }]
     let body = wire.Body {}
     if d.method == "POST" || d.method == "PATCH" {

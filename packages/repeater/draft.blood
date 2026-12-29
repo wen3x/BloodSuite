@@ -1,0 +1,75 @@
+/// Import the editable parts only. A capture's authority, query, credentials
+/// and headers never become transport configuration for another request.
+namespace repeater
+
+@derive(Copy, Eq)
+pub enum ImportIssue { BodyTooLarge, Binary, Multiline, Missing, BadRequest, TooLong }
+
+pub fn ImportIssue.message(issue: ImportIssue) -> str {
+    match issue {
+        .BodyTooLarge => "The request body exceeds 8 KiB."
+        .Binary => "Only UTF-8 request bodies are editable."
+        .Multiline => "Use single-line text or a JSON body."
+        .Missing => "The archive does not include this body."
+        .BadRequest => "Expected a request line, headers and a blank line."
+        .TooLong => "The request line or headers exceed the editor limit."
+    }
+}
+
+priv fn normalize(body: str) -> str fails { ImportIssue } {
+    if body.len > store.MAX_BODY { fail .BodyTooLarge }
+    let bytes: [u8] = body
+    for ch in bytes {
+        if ch < 32 && ch != 9 && ch != 10 && ch != 13 { fail .Binary }
+    }
+    if !body.contains("\n") && !body.contains("\r") && !body.contains("\t") { return body.clone() }
+    // Literal newlines and tabs cannot occur inside a valid JSON string.
+    // Replace formatting whitespace only after validating the entire body.
+    if (try std.json.format_pretty(body)) is .Err(_) { fail .Multiline }
+    std.text.replace(std.text.replace(std.text.replace(body, "\r", ""), "\n", " "), "\t", " ")
+}
+
+priv fn read_body(body: wire.Body) -> str fails { ImportIssue } {
+    let .Some(text) = body.content else {
+        if body.mime != "" { fail .Missing }
+        return ""
+    }
+    if body.encoding == "" { return normalize(text)? }
+    if body.encoding != "base64" { fail .Binary }
+    if text.len > 16_384 { fail .BodyTooLarge }
+    let .Ok(data) = try wire.decode(.Base64, text) else { fail .Binary }
+    normalize(data)?
+}
+
+pub fn from_request(request: wire.Request) -> store.Draft fails { ImportIssue } {
+    if request.method.len > 16 { fail .TooLong }
+    let route = wire.route(request.url)
+    if route.host == "" { fail .BadRequest }
+    if route.path.len > store.MAX_TARGET { fail .TooLong }
+    store.Draft {
+        method: request.method.clone(), target: route.path.clone()
+        body: read_body(request.body)?
+    }
+}
+
+pub fn from_clipboard(raw: str) -> store.Draft fails { ImportIssue } {
+    if raw.len > 32768 { fail .TooLong }
+    let input = std.text.replace(raw, "\r\n", "\n")
+    let .Ok(split) = try std.text.find(input, "\n\n") else { fail .BadRequest }
+    let .Ok(end) = try std.text.find(input, "\n") else { fail .BadRequest }
+    let line = input[..end].clone()
+    let .Ok(space) = try std.text.find(line, " ") else { fail .BadRequest }
+    if space == 0 || space > 16 { fail .BadRequest }
+    let rest = line[space + 1..]
+    let last = std.text.find(rest, " ") ?? rest.len
+    if last == 0 || !rest.starts_with("/") || rest.starts_with("//") { fail .BadRequest }
+    let target = rest[..last]
+    let query = std.text.find(target, "?") ?? target.len
+    let fragment = std.text.find(target, "#") ?? target.len
+    let cut = if query < fragment { query } else { fragment }
+    if cut > store.MAX_TARGET { fail .TooLong }
+    store.Draft {
+        method: line[..space].clone(), target: target[..cut].clone()
+        body: normalize(input[split + 2..].clone())?
+    }
+}

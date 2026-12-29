@@ -1,0 +1,144 @@
+/// Tabs own independent drafts, carts and immutable sent revisions. Delayed
+/// completions are keyed by both tab and send so cancellation is definitive.
+namespace repeater
+
+pub const MAX_TABS: u64 = 12
+pub const MAX_REVISIONS: u64 = 32
+
+@derive(Copy, Eq)
+pub struct Ticket {
+    tab: u64
+    sequence: u64
+}
+
+pub struct Revision {
+    sent: store.Draft
+    response: wire.Response
+    elapsed_ms: f64
+    number: u64
+}
+
+struct Pending {
+    key: Ticket
+    snapshot: store.Draft
+    started: u64
+}
+
+pub struct Tab {
+    id: u64
+    origin: str
+    initial: store.Draft
+    draft: store.Draft
+    cart: store.Cart = store.Cart.new()
+    revisions: Vec<Revision> = []
+    position: u64 = 0
+    count: u64 = 0
+    delayed: bool = false
+    pending: Option<Pending> = .None
+    status: str = ""
+}
+
+pub struct Deck {
+    tabs: Vec<Tab> = []
+    active: u64 = 0
+    last_id: u64 = 0
+    sequence: u64 = 0
+}
+
+pub fn Deck.add(mut d: Deck, move draft: store.Draft, move origin: str, cart: store.Cart) -> bool {
+    if d.tabs.len() >= MAX_TABS { return false }
+    d.last_id += 1
+    d.active = d.tabs.len()
+    let tab = Tab { id: d.last_id, origin: move origin, initial: draft.clone(), draft: move draft, cart }
+    d.tabs.push(move tab)
+    true
+}
+
+pub fn Deck.duplicate(mut d: Deck) -> bool {
+    if d.active >= d.tabs.len() { return false }
+    let current = d.tabs[d.active]
+    let source = "Copy of #${current.id}"
+    let draft = current.draft.clone()
+    let cart = current.cart
+    d.add(move draft, move source, cart)
+}
+
+pub fn Deck.close(mut d: Deck) {
+    if d.active >= d.tabs.len() { return }
+    let .Ok(_) = try d.tabs.remove(d.active) else { return }
+    if d.active >= d.tabs.len() { d.active = d.tabs.len().saturating_sub(1) }
+}
+
+pub fn Deck.select(mut d: Deck, index: u64) {
+    if index < d.tabs.len() { d.active = index }
+}
+
+pub fn Tab.busy(t: Tab) -> bool { t.pending is .Some(_) }
+
+pub fn Tab.changed(t: Tab) -> bool {
+    if t.revisions.len() == 0 { return t.draft != t.initial }
+    t.draft != t.revisions[t.revisions.len() - 1].sent
+}
+
+pub fn Tab.select_revision(mut t: Tab, next: bool) {
+    if next && t.position + 1 < t.revisions.len() { t.position += 1 }
+    else if !next && t.position > 0 { t.position -= 1 }
+}
+
+pub fn Tab.restore(mut t: Tab) {
+    if t.position >= t.revisions.len() || t.busy() { return }
+    t.draft = t.revisions[t.position].sent.clone()
+    t.status = "Request restored"
+}
+
+pub fn Deck.submit(mut d: Deck, now_ns: u64) -> Option<Ticket> {
+    if d.active >= d.tabs.len() { return .None }
+    let i = d.active
+    if d.tabs[i].busy() { return .None }
+    let problem = d.tabs[i].draft.issue()
+    if problem != "" { d.tabs[i].status = problem.clone(); return .None }
+    d.sequence += 1
+    let key = Ticket { tab: d.tabs[i].id, sequence: d.sequence }
+    let snapshot = d.tabs[i].draft.clone()
+    d.tabs[i].pending = .Some(Pending { key, snapshot: move snapshot, started: now_ns })
+    d.tabs[i].status = ""
+    .Some(key)
+}
+
+pub fn Tab.cancel(mut t: Tab) {
+    if t.busy() {
+        t.pending = .None
+        t.status = "Cancelled"
+    }
+}
+
+priv fn Tab.accepts(t: Tab, key: Ticket) -> bool { t.pending is .Some(task) && task.key == key }
+
+priv fn Tab.finish(mut tab: Tab, key: Ticket, now_ns: u64) -> bool {
+    if !tab.accepts(key) { return false }
+    let pending = std.mem.replace(mut tab.pending, .None)
+    match move pending {
+        .None => return false
+        .Some(Pending { snapshot, started, .. }) => {
+            if tab.revisions.len() == MAX_REVISIONS {
+                let .Ok(_) = try tab.revisions.remove(0) else { return false }
+            }
+            let response = tab.cart.apply(snapshot)
+            tab.count += 1
+            tab.revisions.push(Revision {
+                sent: move snapshot, response: move response
+                elapsed_ms: now_ns.saturating_sub(started).to_f64() / 1_000_000.0
+                number: tab.count
+            })
+            tab.position = tab.revisions.len() - 1
+            return true
+        }
+    }
+}
+
+pub fn Deck.finish(mut d: Deck, key: Ticket, now_ns: u64) -> bool {
+    for tab in mut d.tabs {
+        if tab.id == key.tab { return tab.finish(key, now_ns) }
+    }
+    false
+}

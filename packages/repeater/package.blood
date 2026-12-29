@@ -1,0 +1,8 @@
+Package {
+    name: "repeater"
+    caps: []
+    deps: [
+        Dep { name: "store", caps: [] }
+        Dep { name: "wire", caps: [] }
+    ]
+}

@@ -49,3 +49,8 @@ test "recorded requests use the loopback authority and UTF-8 byte lengths" {
     let empty = read("/api/v1/cart").request(19090)
     assert empty.headers.len() == 2 && empty.body.content is .None
 }
+
+test "the in-memory store uses a reserved test host" {
+    let draft = Draft {}
+    assert draft.request(0).url == "http://store.test/api/v1/cart/items"
+}

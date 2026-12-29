@@ -1,0 +1,86 @@
+namespace repeater
+
+test "a pending copy stays immutable when editing or switching tabs" {
+    let d = Deck {}
+    assert d.add(store.Draft {}, "Store", store.Cart.new())
+    let .Some(first) = d.submit(1_000_000) else { assert false; return }
+    assert d.submit(2_000_000) is .None
+    d.tabs[0].draft.body = r#"{"productId":18,"quantity":3}"#
+    assert d.duplicate()
+    let .Some(second) = d.submit(2_000_000) else { assert false; return }
+    assert d.finish(second, 4_000_000)
+    assert d.finish(first, 9_000_000)
+    assert d.active == 1
+    assert d.tabs[0].revisions[0].elapsed_ms == 8.0
+    assert d.tabs[0].revisions[0].response.body.content is .Some(text) && text.contains("\"total\":98")
+    assert d.tabs[1].revisions[0].response.body.content is .Some(text) && text.contains("\"total\":147")
+    assert d.tabs[0].changed() && !d.tabs[1].changed()
+    d.tabs[0].restore()
+    assert d.tabs[0].draft == store.Draft {}
+}
+
+test "cancelled, repeated and closed sends cannot be committed later" {
+    let d = Deck {}
+    assert d.add(store.Draft {}, "", store.Cart.new())
+    let .Some(a) = d.submit(0) else { assert false; return }
+    d.tabs[0].cancel()
+    let .Some(b) = d.submit(1) else { assert false; return }
+    assert !d.finish(a, 2) && d.tabs[0].busy()
+    assert d.finish(b, 3) && !d.finish(b, 4)
+    assert d.tabs[0].count == 1
+    let .Some(c) = d.submit(5) else { assert false; return }
+    d.close()
+    assert d.add(store.Draft {}, "", store.Cart.new())
+    assert !d.finish(c, 6) && d.tabs[0].count == 0
+}
+
+test "revision navigation keeps drafts separate and evicts old history" {
+    let d = Deck {}
+    for _ in 0..MAX_TABS { assert d.add(store.Draft {}, "source", store.Cart.new()) }
+    assert !d.duplicate() && d.active == MAX_TABS - 1
+    d.select(0)
+    d.tabs[0].draft = store.Draft { method: "GET", target: "/api/v1/cart", body: "" }
+    for i in 0..MAX_REVISIONS + 3 {
+        let .Some(ticket) = d.submit(i) else { assert false; return }
+        assert d.finish(ticket, i + 1)
+    }
+    assert d.tabs[0].revisions.len() == MAX_REVISIONS && d.tabs[0].revisions[0].number == 4
+    d.tabs[0].select_revision(false)
+    assert d.tabs[0].position == MAX_REVISIONS - 2
+    d.tabs[0].draft.target = "/api/v1/catalog"
+    d.tabs[0].select_revision(true)
+    assert d.tabs[0].draft.target == "/api/v1/catalog"
+    d.tabs[0].restore()
+    assert d.tabs[0].draft.target == "/api/v1/cart"
+    d.tabs[0].draft.target = "https://example.test/"
+    assert d.submit(0) is .None && !d.tabs[0].busy()
+}
+
+test "import discards headers, userinfo, query and fragment, retaining UTF-8 data" {
+    let request = wire.Request {
+        method: "POST", url: "http://user:pass@localhost:4000/api/v1/cart/items?hidden=yes#private"
+        headers: [wire.Header { name: "Cookie", value: "private" }]
+        body: wire.Body { encoding: "base64", content: .Some("dGVzdA==") }
+    }
+    let draft = from_request(request)?
+    assert draft.target == "/api/v1/cart/items" && draft.body == "test"
+    request.body.content = .Some("/w==")
+    assert (try from_request(request)) is .Err(.Binary)
+    request.body = wire.Body { mime: "application/json" }
+    assert (try from_request(request)) is .Err(.Missing)
+    request.body.content = .Some(std.text.repeat("x", store.MAX_BODY + 1))
+    assert (try from_request(request)) is .Err(.BodyTooLarge)
+}
+
+test "paste a raw copy safely, preserving CRLF boundaries and JSON strings" {
+    let raw = "POST /api/v1/cart/items?x=5 HTTP/1.1\r\nHost: elsewhere\r\nSecret: example\r\n\r\n{\n  \"quantity\": 2,\n  \"productId\": 18\n}"
+    let draft = from_clipboard(raw)?
+    assert draft.method == "POST" && draft.target == "/api/v1/cart/items"
+    assert !draft.body.contains("\n") && draft.body.contains("\"quantity\": 2")
+    let cart = store.Cart.new()
+    assert cart.apply(draft).status == 201
+    assert (try from_clipboard("GET /api/v1/catalog HTTP/1.1\n\n")) is .Ok(d) && d.body == ""
+    for bad in ["missing", "GET /", "GET //elsewhere/ HTTP/1.1\n\n", "GET https://example.test/ HTTP/1.1\n\n"] {
+        assert (try from_clipboard(bad)) is .Err(.BadRequest)
+    }
+}
