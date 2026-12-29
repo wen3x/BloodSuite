@@ -35,3 +35,12 @@ fn State.resize(mut s: State, percent: f32, phase: ui.DragKind) needs { std.sys.
         }
     }
 }
+
+fn duration_label(ms: f64) -> str {
+    if !std.f64.is_finite(ms) || ms < 0.0 { return "—" }
+    if ms >= 86_400_000.0 { return "≥ 24 h" }
+    if ms >= 60_000.0 { return "${std.f64.round(ms / 600.0) / 100.0} min" }
+    if ms >= 1000.0 { return "${std.f64.round(ms / 10.0) / 100.0} s" }
+    if ms > 0.0 && ms < 0.01 { return "<0.01 ms" }
+    "${std.f64.round(ms * 100.0) / 100.0} ms"
+}

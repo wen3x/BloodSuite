@@ -105,6 +105,7 @@ priv fn edit_paused(b: BrowserLab, mut v: ui.View<Msg>, p: Palette) {
             button(mut v, "forward", "Forward   Ctrl Enter", p, .Primary, .Lab(.Forward))
         }
         button(mut v, "drop", "Cancel request", p, .Normal, .Lab(.Drop))
+        if v.width() > 990.0 { button(mut v, "repeat", "Repeater  Ctrl R", p, .Plain, .Repeat(.FromLab)) }
     }
 }
 
@@ -135,7 +136,10 @@ fn intercept(s: State, mut v: ui.View<Msg>, p: Palette) {
         return
     }
     let paused = b.ticket != 0
-    if paused { v.key(.Enter, ui.Mods { cmd: true }, .Lab(.Forward)) }
+    if paused {
+        v.key(.Enter, ui.Mods { cmd: true }, .Lab(.Forward))
+        v.key(.Char { ch: 114 }, ui.Mods { cmd: true }, .Repeat(.FromLab))
+    }
     let width = v.width()
     let compact = v.height() < 675.0
     v.col("lab", ui.Box { h: .Fill }) { mut v =>

@@ -1,11 +1,12 @@
 namespace desktop
 
 @derive(Copy, Eq)
-enum Page { Home, History, Open, Decoder, Commands, Settings, Intercept }
+enum Page { Home, History, Open, Decoder, Commands, Settings, Intercept, Repeater }
 
 enum Msg {
     Go(Page)
     Lab(LabAction)
+    Repeat(RepeatAction)
     SwitchLog
     Close
     Back
@@ -56,6 +57,9 @@ struct State {
     alternate: Archive = Archive {}
     showing_lab: bool = false
     browser: BrowserLab = BrowserLab {}
+    deck: repeater.Deck = repeater.Deck {}
+    confirm_tab: Option<u64> = .None
+    repeat_mode: history.ViewMode = .Pretty
     path: str = ""
     ticket: u64 = 0
     loading: bool = false
@@ -70,7 +74,7 @@ struct State {
 }
 
 fn State.go(mut s: State, page: Page) {
-    if s.page == .History || s.page == .Home || s.page == .Decoder || s.page == .Intercept { s.back = s.page }
+    if s.page == .History || s.page == .Home || s.page == .Decoder || s.page == .Intercept || s.page == .Repeater { s.back = s.page }
     s.page = page
     s.loading = false
     s.error = ""
@@ -141,6 +145,7 @@ fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui
         }
         .Clear => s.close_log()
         .Lab(_) => ()
+        .Repeat(action) => s.repeat_action(move action, host, mut cmds)
         .SwitchLog => { let other = !s.showing_lab; s.show_lab(other) }
         .Path(text) => { s.path = move text; s.error = "" }
         .HomeFolder => { let home = s.home.clone(); s.browse(home) }

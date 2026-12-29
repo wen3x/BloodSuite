@@ -1,0 +1,62 @@
+namespace desktop
+
+test "Ctrl R drafts a copy of the active exchange without touching history" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed } {
+        let scene = ui.Scene.open<Msg>(512, 820.0, 560.0)
+        let shell = ui.Window.headless(.Dark)
+        let s = State { page: .History, archive: example_archive() }
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        scene.input_with(mut s, .Key { key: .Char { ch: 114 }, mods: ui.Mods { cmd: true } }, draw,
+            |mut state, move msg, move cmds| { update(mut state, move msg, move cmds, 0) })
+        assert s.page == .Repeater && s.deck.tabs.len() == 1
+        assert s.deck.tabs[0].draft == store.Draft {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let _ = update(mut s, .Repeat(.Body(r#"{"productId":18,"quantity":3}"#)), ui.Cmds.new<Msg>(), 0)
+        let effects = update(mut s, .Repeat(.Send), ui.Cmds.new<Msg>(), 0)
+        assert s.deck.tabs[0].busy()
+        let .Some(.After { msg: .Repeat(.Finish(key)), .. }) = effects.pop() else { assert false; return }
+        let _ = update(mut s, .Repeat(.Finish(key)), ui.Cmds.new<Msg>(), 0)
+        assert revision_text(s.deck.tabs[0], .Pretty).contains("147")
+        assert revision_text(s.deck.tabs[0], .Original).contains("\"quantity\":3")
+        assert s.archive.request_text.contains("\"quantity\":2")
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let _ = update(mut s, .Repeat(.Close), ui.Cmds.new<Msg>(), 0)
+        assert s.confirm_tab == .Some(1) && s.deck.tabs.len() == 1
+        let _ = update(mut s, .Repeat(.Keep), ui.Cmds.new<Msg>(), 0)
+        let _ = update(mut s, .Repeat(.Discard), ui.Cmds.new<Msg>(), 0)
+        assert s.confirm_tab is .None && s.deck.tabs.len() == 1
+    }
+}
+
+test "paused request stays editable while independent copies are sent or cancelled" {
+    provide { ui.WindowHost, std.sys.Clock.Fixed } {
+        let s = State { page: .Intercept }
+        let cmds = ui.Cmds.new<Msg>()
+        s.browser.take(45, store.Draft {}, 1)
+        s.repeat_action(.FromLab, 0, mut cmds)
+        assert s.browser.ticket == 45 && s.deck.active == 0
+        s.repeat_action(.Delay, 0, mut cmds)
+        s.repeat_action(.Send, 0, mut cmds)
+        let .Some(.After { delay_ns, msg: .Repeat(.Finish(key)) }) = cmds.pop() else { assert false; return }
+        assert delay_ns == 2_000_000_000
+        s.repeat_action(.Cancel, 0, mut cmds)
+        s.repeat_action(.Finish(key), 0, mut cmds)
+        assert !s.deck.tabs[0].busy() && s.deck.tabs[0].revisions.len() == 0
+        s.repeat_action(.Duplicate, 0, mut cmds)
+        s.repeat_action(.Send, 0, mut cmds)
+        let .Some(.After { msg: .Repeat(.Finish(next)), .. }) = cmds.pop() else { assert false; return }
+        s.repeat_action(.Cycle, 0, mut cmds)
+        s.repeat_action(.Finish(next), 0, mut cmds)
+        assert s.deck.active == 0 && s.browser.ticket == 45
+        assert s.deck.tabs[1].count == 1 && s.deck.tabs[0].count == 0
+        assert s.browser.cart == store.Cart.new() && s.browser.edit == store.Draft {}
+    }
+}
+
+test "duration cells fit submillisecond and long-held requests" {
+    assert duration_label(-1.0) == "—"
+    assert duration_label(0.001) == "<0.01 ms"
+    assert duration_label(376.261562) == "376.26 ms"
+    assert duration_label(12_208.925968) == "12.21 s"
+    assert duration_label(90_000.0) == "1.5 min"
+}

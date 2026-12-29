@@ -14,6 +14,12 @@ Open **Intercept** with **Ctrl+4**, choose **Start browser lab** and open the co
 
 The [browser lab guide](docs/guides/browser-lab.md) covers the workflow and limits. It uses a dedicated example store on IPv4 loopback. The listener starts only on request. Existing browser sessions, proxy settings and system trust stay untouched.
 
+## Reuse a request
+
+Press **Ctrl+R** on a History record or a paused request to copy it into [Repeater](docs/guides/repeater.md). Use **Ctrl+Enter** to run the draft, edit its body and send again. Browse previous responses or restore a request with **Use request**. **Ctrl+5** opens Repeater directly.
+
+Each tab uses a private in-memory copy of the example Store API. No request goes to the host named in the original record. Only the method, path and UTF-8 body are carried over. A paused request still needs a decision in Intercept.
+
 ## Try the workspace
 
 After building, run `build/bloodsuite --demo` for a synthetic Store API session or `build/bloodsuite path/to/archive.har` to open a local HAR 1.2 log. Use **Ctrl+O** to browse folders or enter a path, **Ctrl+K** for commands, **Ctrl+,** for settings and **Ctrl+Q** to quit.

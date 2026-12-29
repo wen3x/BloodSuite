@@ -1,0 +1,131 @@
+namespace desktop
+
+enum RepeatAction {
+    New
+    FromArchive
+    FromLab
+    Paste
+    Duplicate
+    Close
+    Discard
+    Keep
+    Select(u64)
+    Cycle
+    Method(str)
+    Target(str)
+    Body(str)
+    Reset
+    Delay
+    Send
+    Finish(repeater.Ticket)
+    Cancel
+    Browse(bool)
+    Restore
+    CopyDraft
+    CopyResponse
+    ResponseMode(history.ViewMode)
+}
+
+fn State.open_tab(mut s: State, move draft: store.Draft, move origin: str, cart: store.Cart) {
+    if !s.deck.add(move draft, move origin, cart) {
+        s.notice = "Close a tab first. The limit is ${repeater.MAX_TABS}."
+        return
+    }
+    s.go(.Repeater)
+    s.confirm_tab = .None
+}
+
+fn State.repeat_selected(mut s: State) {
+    let .Some(id) = s.archive.selected else { return }
+    let record = s.archive.rows[id]
+    let result = if s.archive.request_mode == .Original && record.original != "" {
+        try repeater.from_clipboard(record.original)
+    } else { try repeater.from_request(record.record.request) }
+    match move result {
+        .Err(reason) => s.notice = reason.message()
+        .Ok(draft) => {
+            let from = if s.showing_lab { "Lab" } else { "History" }
+            s.open_tab(move draft, "$from #${id + 1}", store.Cart.new())
+        }
+    }
+}
+
+fn State.repeat_paste(mut s: State, host: u64) needs { ui.WindowHost } {
+    let .Some(raw) = ui.engine.host_clipboard_read(host) else { s.notice = "Clipboard unavailable"; return }
+    match move (try repeater.from_clipboard(raw)) {
+        .Err(reason) => s.notice = reason.message()
+        .Ok(draft) => s.open_tab(move draft, "Clipboard", store.Cart.new())
+    }
+}
+
+fn revision_text(tab: repeater.Tab, mode: history.ViewMode) -> str {
+    if tab.position >= tab.revisions.len() { return "" }
+    let rev = tab.revisions[tab.position]
+    if mode == .Original { return request_text(rev.sent, 0) }
+    let record = wire.Exchange { request: rev.sent.request(0), response: rev.response.clone() }
+    let row = history.Row.from_record(move record)
+    history.preview(row, .Response, mode, false)
+}
+
+fn State.repeat_action(mut s: State, move action: RepeatAction, host: u64, mut cmds: ui.Cmds<Msg>)
+    needs { std.sys.Clock, ui.WindowHost } {
+    let i = s.deck.active
+    if !(action is .Finish(_) | .Discard | .Close) { s.confirm_tab = .None }
+    match move action {
+        .New => s.open_tab(store.Draft {}, "Store example", store.Cart.new())
+        .FromArchive => s.repeat_selected()
+        .FromLab => {
+            if s.browser.ticket != 0 {
+                let draft = s.browser.edit.clone()
+                let cart = s.browser.cart
+                s.open_tab(move draft, "Paused request", cart)
+            }
+        }
+        .Paste => s.repeat_paste(host)
+        .Select(index) => s.deck.select(index)
+        .Finish(key) => { let _ = s.deck.finish(key, std.sys.Clock.now()) }
+        .ResponseMode(mode) => s.repeat_mode = mode
+        other => {
+            if i >= s.deck.tabs.len() { return }
+            match move other {
+                .Duplicate => {
+                    if !s.deck.duplicate() { s.notice = "Tab limit reached" }
+                }
+                .Close => {
+                    if s.deck.tabs[i].busy() || s.deck.tabs[i].changed() || s.deck.tabs[i].count > 0 {
+                        s.confirm_tab = .Some(s.deck.tabs[i].id)
+                    } else { s.deck.close() }
+                }
+                .Discard => {
+                    if s.confirm_tab == .Some(s.deck.tabs[i].id) { s.deck.close() }
+                    s.confirm_tab = .None
+                }
+                .Keep => s.confirm_tab = .None
+                .Cycle => {
+                    let next = (i + 1) % s.deck.tabs.len()
+                    s.deck.select(next)
+                }
+                .Method(value) => { s.deck.tabs[i].draft.method = move value; s.deck.tabs[i].status = "" }
+                .Target(value) => { s.deck.tabs[i].draft.target = move value; s.deck.tabs[i].status = "" }
+                .Body(value) => { s.deck.tabs[i].draft.body = move value; s.deck.tabs[i].status = "" }
+                .Reset => {
+                    s.deck.tabs[i].draft = s.deck.tabs[i].initial.clone()
+                    s.deck.tabs[i].status = "Original restored"
+                }
+                .Delay => s.deck.tabs[i].delayed = !s.deck.tabs[i].delayed
+                .Send => {
+                    if s.deck.submit(std.sys.Clock.now()) is .Some(key) {
+                        let delay = if s.deck.tabs[i].delayed { 2000i64 } else { 1i64 }
+                        cmds.after(std.time.millis(delay), .Repeat(.Finish(key)))
+                    }
+                }
+                .Cancel => s.deck.tabs[i].cancel()
+                .Browse(next) => s.deck.tabs[i].select_revision(next)
+                .Restore => s.deck.tabs[i].restore()
+                .CopyDraft => s.notice = copy_status(host, request_text(s.deck.tabs[i].draft, 0))
+                .CopyResponse => s.notice = copy_status(host, revision_text(s.deck.tabs[i], s.repeat_mode))
+                _ => ()
+            }
+        }
+    }
+}

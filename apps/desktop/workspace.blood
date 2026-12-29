@@ -9,6 +9,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     // Linux maps the physical Ctrl key to the toolkit primary modifier.
     let ctrl = ui.Mods { cmd: true }
     let narrow = v.width() < 990.0
+    v.key(.Char { ch: 53 }, ctrl, .Go(.Repeater))
     v.key(.Char { ch: 52 }, ctrl, .Go(.Intercept))
     v.key(.Char { ch: 49 }, ctrl, .Go(.Home))
     v.key(.Char { ch: 50 }, ctrl, .Go(.History))
@@ -31,6 +32,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             let active = s.page == .Intercept || paused
             button(mut v, "intercept", if paused { "Intercept  •" } else { "Intercept" }, p, if active { .Active } else { .Muted }, .Go(.Intercept))
             tab(mut v, s, p, .History, if narrow { "History" } else { "HTTP history" })
+            tab(mut v, s, p, .Repeater, "Repeater")
             tab(mut v, s, p, .Decoder, "Decoder")
             v.space()
             button(mut v, "commands", if narrow { "Ctrl K" } else { "Commands   Ctrl K" }, p, .Normal, .Go(.Commands))
@@ -38,6 +40,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         }
         rule(mut v, "topRule", p)
         match s.page {
+            .Repeater => repeat_view(s, mut v, p)
             .Intercept => intercept(s, mut v, p)
             .History => history_view(s, mut v, p)
             .Decoder => decoder(s, mut v, p)
@@ -111,6 +114,7 @@ priv fn landing(s: State, mut v: ui.View<Msg>, p: Palette) {
                         command(mut v, p, "Open HAR file", "Ctrl O", .Go(.Open))
                         command(mut v, p, "Browser lab and Intercept", "Ctrl 4", .Go(.Intercept))
                         command(mut v, p, "View HTTP history", "Ctrl 2", .Go(.History))
+                        command(mut v, p, "Repeater", "Ctrl 5", .Go(.Repeater))
                         command(mut v, p, "Open decoder", "Ctrl 3", .Go(.Decoder))
                         command(mut v, p, "Change appearance", "", .Theme)
                         command(mut v, p, "Toggle fullscreen", "F11", .Fullscreen)

@@ -5,6 +5,7 @@ Package {
     // The event callback provides the native clipboard service. No app-defined C symbols.
     ffi: Ffi {}
     deps: [
+        Dep { name: "repeater", caps: [] }
         Dep { name: "store", caps: [] }
         Dep { name: "lab", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "storage", caps: [.Clock, .Fs, .Stdio] }

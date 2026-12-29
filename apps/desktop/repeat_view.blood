@@ -1,0 +1,159 @@
+namespace desktop
+
+priv fn repeat_keys(s: State, mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Char { ch: 116 }, ctrl, .Repeat(.New))
+    v.key(.Char { ch: 119 }, ctrl, .Repeat(.Close))
+    v.key(.Tab, ctrl, .Repeat(.Cycle))
+    if s.confirm_tab is .Some(_) { v.key(.Escape, ui.Mods {}, .Repeat(.Keep)) }
+    else if s.deck.active < s.deck.tabs.len() && s.deck.tabs[s.deck.active].busy() {
+        v.key(.Escape, ui.Mods {}, .Repeat(.Cancel))
+    } else { v.key(.Enter, ctrl, .Repeat(.Send)) }
+}
+
+priv fn repeat_empty(mut v: ui.View<Msg>, p: Palette) {
+    v.col("empty", ui.Box { align: .Center, justify: .Center, h: .Fill }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed(540.0), gap: 18.0 }) { mut v =>
+            label(mut v, "tag", "REPEATER   /   STORE API", p.accent, 12.0, ui.FACE_MONO)
+            label(mut v, "title", "Try a request in a new cart", p.text, 28.0, ui.FACE_BOLD)
+            label(mut v, "scope", "Each tab has a private copy of the store. Requests stay in memory.", p.dim, 14.0, ui.FACE_REGULAR)
+            v.row("buttons", ui.Box { gap: 10.0 }) { mut v =>
+                button(mut v, "new", "New request", p, .Primary, .Repeat(.New))
+                button(mut v, "paste", "Paste request", p, .Normal, .Repeat(.Paste))
+            }
+            rule(mut v, "line", p)
+            label(mut v, "copy", "Use Ctrl+R in History or Intercept to copy a request here.", p.dim, 13.0, ui.FACE_MEDIUM)
+            label(mut v, "headers", "Copies omit the host, headers, query and fragment.", p.dim, 13.0, ui.FACE_REGULAR)
+        }
+    }
+}
+
+priv fn repeat_tabs(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let d = s.deck
+    let visible = if v.width() < 980.0 { 4u64 } else { 7u64 }
+    let start = d.active / visible * visible
+    let end = if start + visible < d.tabs.len() { start + visible } else { d.tabs.len() }
+    v.row("tabs", ui.Box { pad: ui.Insets.xy(14.0, 8.0), align: .Center, gap: 5.0 }) { mut v =>
+        if start > 0 { button(mut v, "previous", "‹", p, .Normal, .Repeat(.Select(start - 1))) }
+        for i in start..end {
+            let item = d.tabs[i]
+            let flag = if item.busy() { " …" } else if item.changed() { " *" } else { "" }
+            let tone = if d.active == i { Tone.Active } else { Tone.Muted }
+            button(mut v, "t${item.id}", "#${item.id}$flag", p, tone, .Repeat(.Select(i)))
+        }
+        if end < d.tabs.len() { button(mut v, "next", "›", p, .Normal, .Repeat(.Select(end))) }
+        v.space()
+        if d.tabs.len() < repeater.MAX_TABS {
+            button(mut v, "new", "+ New", p, .Normal, .Repeat(.New))
+            button(mut v, "paste", "Paste", p, .Normal, .Repeat(.Paste))
+            button(mut v, "dup", "Duplicate", p, .Normal, .Repeat(.Duplicate))
+        }
+        button(mut v, "close", "Close tab", p, .Muted, .Repeat(.Close))
+    }
+    rule(mut v, "line", p)
+}
+
+priv fn confirm_close(mut v: ui.View<Msg>, p: Palette) {
+    v.col("confirm", ui.Box { align: .Center, justify: .Center, h: .Fill, gap: 18.0 }) { mut v =>
+        label(mut v, "title", "Close this tab?", p.text, 22.0, ui.FACE_SEMIBOLD)
+        label(mut v, "explain", "This discards the cart, draft and revisions and cancels any pending request.", p.dim, 14.0, ui.FACE_REGULAR)
+        v.row("actions", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
+            button(mut v, "keep", "Keep tab   Esc", p, .Normal, .Repeat(.Keep))
+            button(mut v, "discard", "Discard tab", p, .Primary, .Repeat(.Discard))
+        }
+    }
+}
+
+priv fn repeat_request(t: repeater.Tab, mut v: ui.View<Msg>, p: Palette, compact: bool) {
+    let d = t.draft
+    let problem = d.issue()
+    v.row("heading", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        label(mut v, "label", "Request", p.text, 17.0, ui.FACE_SEMIBOLD)
+        label(mut v, "origin", t.origin, p.dim, 12.0, ui.FACE_REGULAR)
+        v.space()
+        if d != t.initial { button(mut v, "reset", "Reset", p, .Muted, .Repeat(.Reset)) }
+        button(mut v, "copy", "Copy", p, .Normal, .Repeat(.CopyDraft))
+    }
+    v.row("methods", ui.Box { gap: 3.0 }) { mut v =>
+        for method in ["GET", "POST", "PATCH", "DELETE"] {
+            button(mut v, method, method, p, if method == d.method { .Active } else { .Muted }, .Repeat(.Method(method.clone())))
+        }
+    }
+    field(mut v, "path", "Store API path", d.target, p, |move text| { Msg.Repeat(.Target(move text)) })
+    v.row("bodyLabel", ui.Box { align: .Center }) { mut v =>
+        label(mut v, "label", "JSON body", p.dim, 13.0, ui.FACE_MEDIUM)
+        v.space()
+        label(mut v, "bytes", "${d.body.len} bytes", p.dim, 12.0, ui.FACE_MONO)
+    }
+    field(mut v, "body", "No body", d.body, p, |move text| { Msg.Repeat(.Body(move text)) })
+    if problem != "" { label(mut v, "problem", problem, p.amber, 12.0, ui.FACE_MEDIUM) }
+    else if t.status != "" { label(mut v, "note", t.status, p.dim, 12.0, ui.FACE_MEDIUM) }
+    if compact { v.space() }
+    else { code_block(mut v, "preview", request_text(d, 0), p) }
+    v.row("execute", ui.Box { gap: 7.0, align: .Center }) { mut v =>
+        if t.busy() {
+            button(mut v, "cancel", "Cancel   Esc", p, .Normal, .Repeat(.Cancel))
+            label(mut v, "state", "Waiting to send…", p.amber, 13.0, ui.FACE_MEDIUM)
+        } else {
+            if problem == "" { button(mut v, "send", "Send   Ctrl Enter", p, .Primary, .Repeat(.Send)) }
+            let tone = if t.delayed { Tone.Active } else { Tone.Normal }
+            button(mut v, "delay", if t.delayed { "Delay   2 s" } else { "Delay   Off" }, p, tone, .Repeat(.Delay))
+        }
+    }
+    label(mut v, "scope", "Store API   /   In memory   /   Private cart", p.dim, 12.0, ui.FACE_MONO)
+}
+
+priv fn repeat_response(t: repeater.Tab, s: State, mut v: ui.View<Msg>, p: Palette) {
+    if t.revisions.len() == 0 {
+        label(mut v, "title", "Response", p.text, 17.0, ui.FACE_SEMIBOLD)
+        v.col("empty", ui.Box { h: .Fill, gap: 9.0, justify: .Center, align: .Center }) { mut v =>
+            label(mut v, "label", "No response yet", p.text, 18.0, ui.FACE_MEDIUM)
+            label(mut v, "hint", "Send to the local store with Ctrl+Enter.", p.dim, 13.0, ui.FACE_REGULAR)
+        }
+        return
+    }
+    let rev = t.revisions[t.position]
+    let status = rev.response.status
+    let ink = if status / 100 == 2 { p.green } else { p.amber }
+    v.row("heading", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        label(mut v, "status", "$status ${rev.response.reason}", ink, 15.0, ui.FACE_SEMIBOLD)
+        label(mut v, "time", duration_label(rev.elapsed_ms), p.dim, 12.0, ui.FACE_MONO)
+        v.space()
+        button(mut v, "copy", "Copy", p, .Normal, .Repeat(.CopyResponse))
+    }
+    v.row("modes", ui.Box { align: .Center, gap: 1.0 }) { mut v =>
+        for mode in [history.ViewMode.Pretty, history.ViewMode.Raw, history.ViewMode.Headers, history.ViewMode.Hex, history.ViewMode.Original] {
+            let name = match mode { .Pretty => "Pretty", .Raw => "Raw", .Headers => "Hdrs", .Hex => "Hex", .Original => "Sent" }
+            button(mut v, name, name, p, if s.repeat_mode == mode { .Active } else { .Muted }, .Repeat(.ResponseMode(mode)))
+        }
+    }
+    code_block(mut v, "message", revision_text(t, s.repeat_mode), p)
+    v.row("versions", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+        if t.position > 0 { button(mut v, "back", "‹", p, .Normal, .Repeat(.Browse(false))) }
+        label(mut v, "current", "Run ${rev.number} / ${t.count}", p.dim, 13.0, ui.FACE_MONO)
+        if t.position + 1 < t.revisions.len() { button(mut v, "next", "›", p, .Normal, .Repeat(.Browse(true))) }
+        v.space()
+        if t.draft != rev.sent && !t.busy() { button(mut v, "restore", "Use request", p, .Normal, .Repeat(.Restore)) }
+    }
+}
+
+fn repeat_view(s: State, mut v: ui.View<Msg>, p: Palette) {
+    repeat_keys(s, mut v)
+    if s.deck.active >= s.deck.tabs.len() { repeat_empty(mut v, p); return }
+    let t = s.deck.tabs[s.deck.active]
+    let compact = v.height() < 690.0
+    let width = v.width()
+    repeat_tabs(s, mut v, p)
+    if s.confirm_tab == .Some(t.id) { confirm_close(mut v, p); return }
+    v.row_at("repeater", t.id, ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        let card = v.style(ui.Style { bg: .Some(p.surface), radius: 10.0, border_w: 1.0, border: .Some(p.line) })
+        let gap = if compact { 9.0 } else { 13.0 }
+        let pad = ui.Insets.all(if width < 1000.0 { 12.0 } else { 18.0 })
+        v.col("request", ui.Box { w: .Fixed((width - 36.0) / 2.0), h: .Fill, gap, pad, style: card }) { mut v =>
+            repeat_request(t, mut v, p, compact)
+        }
+        v.col("response", ui.Box { w: .Fill, h: .Fill, gap, pad, style: card }) { mut v =>
+            repeat_response(t, s, mut v, p)
+        }
+    }
+}
