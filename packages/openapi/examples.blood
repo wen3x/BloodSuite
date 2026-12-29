@@ -1,0 +1,191 @@
+/// Build compact, editable examples. Never treat a JSON example containing a
+/// literal "$ref" key as a reference to another schema.
+namespace openapi
+
+@derive(Copy, Eq)
+pub enum Origin { Missing, Example, Schema }
+
+pub struct Payload {
+    mime: str = ""
+    text: str = ""
+    origin: Origin = .Missing
+    schema: Option<yaml.NodeId> = .None
+}
+
+pub fn Payload.json(p: Payload) -> bool {
+    if p.mime.len > 256 { return false }
+    let end = std.text.find(p.mime, ";") ?? p.mime.len
+    let base = std.text.lower(p.mime[..end].trim())
+    base == "application/json" || base.ends_with("+json")
+}
+
+priv fn scalar(doc: yaml.Doc, id: yaml.NodeId, mut w: std.json.Writer) fails { Error } {
+    if doc.as_bytes(id).len > MAX_EXAMPLE { fail .Limit }
+    if doc.is_null(id) { w.null(); return }
+    if doc.as_bool(id) is .Some(b) { w.bool(b); return }
+    if doc.as_i64(id) is .Some(n) { w.i64(n); return }
+    if doc.as_u64(id) is .Some(n) { w.u64(n); return }
+    if doc.as_f64(id) is .Some(n) {
+        if !std.f64.is_finite(n) { fail .BadExample }
+        w.f64(n)
+        return
+    }
+    let .Some(s) = doc.as_str(id) else { fail .BadExample }
+    w.str(s)
+}
+
+priv fn charge(mut remaining: u64, depth: u64, w: std.json.Writer) fails { Error } {
+    if depth > 24 || remaining == 0 || w.len() > MAX_EXAMPLE { fail .Limit }
+    remaining -= 1
+}
+
+priv fn literal(doc: yaml.Doc, source: yaml.NodeId, mut w: std.json.Writer, depth: u64, mut remaining: u64)
+    fails { Error } {
+    charge(mut remaining, depth, w)?
+    let .Some(id) = doc.resolve(source) else { fail .ReferenceLoop }
+    match doc.kind(id) {
+        .Scalar => scalar(doc, id, mut w)?
+        .Seq => {
+            if doc.child_count(id) > remaining { fail .Limit }
+            w.begin_array()
+            let next = doc.first_child(id)
+            while next is .Some(child) {
+                literal(doc, child, mut w, depth + 1, mut remaining)?
+                next = doc.next_child(id, child)
+            }
+            w.end_array()
+        }
+        .Map => {
+            if doc.pair_count(id) > remaining { fail .Limit }
+            w.begin_object()
+            for (k, v) in pairs(doc, id) {
+                if doc.as_bytes(k).len > 1024 { fail .Limit }
+                let .Some(key) = doc.as_str(k) else { fail .BadExample }
+                w.key(key)
+                literal(doc, v, mut w, depth + 1, mut remaining)?
+            }
+            w.end_object()
+        }
+        _ => fail .BadExample
+    }
+    if w.len() > MAX_EXAMPLE { fail .Limit }
+}
+
+fn literal_json(doc: yaml.Doc, source: yaml.NodeId) -> str fails { Error } {
+    let w = std.json.Writer.new()
+    let remaining = 4096u64
+    literal(doc, source, mut w, 0, mut remaining)?
+    std.json.Writer.finish(move w)
+}
+
+fn flag(doc: yaml.Doc, id: yaml.NodeId, key: str) -> bool {
+    doc.get(id, key) is .Some(child) && doc.as_bool(child) == .Some(true)
+}
+
+fn preferred(doc: yaml.Doc, id: yaml.NodeId) -> Option<yaml.NodeId> {
+    if doc.get(id, "example") is .Some(e) { return .Some(e) }
+    if doc.get(id, "examples") is .Some(seq) && doc.kind(seq) == .Seq && doc.first_child(seq) is .Some(e) {
+        return .Some(e)
+    }
+    if doc.get(id, "const") is .Some(e) { return .Some(e) }
+    if doc.get(id, "default") is .Some(e) { return .Some(e) }
+    if doc.get(id, "enum") is .Some(seq) && doc.kind(seq) == .Seq { return doc.first_child(seq) }
+    .None
+}
+
+fn schema_type(doc: yaml.Doc, schema: yaml.NodeId) -> str {
+    if doc.get(schema, "type") is .Some(t) {
+        if doc.kind(t) == .Seq {
+            let item = doc.first_child(t)
+            while item is .Some(i) {
+                if doc.as_str(i) is .Some(name) && name != "null" { return name.clone() }
+                item = doc.next_child(t, i)
+            }
+            return "null"
+        }
+        return doc.as_str(t) ?? ""
+    }
+    if doc.get(schema, "properties") is .Some(_) { return "object" }
+    if doc.get(schema, "items") is .Some(_) { return "array" }
+    ""
+}
+
+priv fn string_example(doc: yaml.Doc, id: yaml.NodeId) -> str {
+    let format = text_at(doc, id, "format", 48)
+    match format {
+        "date" => "2026-03-01"
+        "date-time" => "2026-03-01T10:00:00Z"
+        "email" => "dev@example.test"
+        "uuid" => "00000000-0000-4000-8000-000000000001"
+        "uri" | "url" => "https://example.test/"
+        "password" | "binary" => ""
+        _ => "example"
+    }
+}
+
+priv fn from_schema(doc: yaml.Doc, root: yaml.NodeId, source: yaml.NodeId, input: bool,
+    mut w: std.json.Writer, mut trail: Vec<yaml.NodeId>, mut remaining: u64) fails { Error } {
+    let id = deref(doc, root, source)?
+    let depth = trail.len()
+    charge(mut remaining, depth, w)?
+    if preferred(doc, id) is .Some(e) {
+        literal(doc, e, mut w, depth, mut remaining)?
+        return
+    }
+    // Recursive schemas are valid. Stop at a repeated schema rather than
+    // constructing an unbounded example, and let validation explain nulls.
+    for seen in trail { if seen == id { w.null(); return } }
+    trail.push(id)
+    let variant: Option<yaml.NodeId> = .None
+    for union in ["oneOf", "anyOf"] {
+        if doc.get(id, union) is .Some(seq) && doc.kind(seq) == .Seq {
+            variant = doc.first_child(seq)
+            break
+        }
+    }
+    if variant is .Some(first) {
+        from_schema(doc, root, first, input, mut w, mut trail, mut remaining)?
+    } else {
+        match schema_type(doc, id) {
+            "object" => {
+                w.begin_object()
+                if doc.get(id, "properties") is .Some(props) {
+                    if doc.pair_count(props) > 256 { fail .Limit }
+                    for (k, v) in pairs(doc, props) {
+                        let schema = deref(doc, root, v)?
+                        if flag(doc, schema, if input { "readOnly" } else { "writeOnly" }) { continue }
+                        if doc.as_bytes(k).len > 1024 { fail .Limit }
+                        let .Some(key) = doc.as_str(k) else { fail .BadExample }
+                        w.key(key)
+                        from_schema(doc, root, schema, input, mut w, mut trail, mut remaining)?
+                    }
+                }
+                w.end_object()
+            }
+            "array" => {
+                w.begin_array()
+                if doc.get(id, "items") is .Some(item) {
+                    from_schema(doc, root, item, input, mut w, mut trail, mut remaining)?
+                }
+                w.end_array()
+            }
+            "boolean" => w.bool(true)
+            "number" | "integer" => {
+                if doc.get(id, "minimum") is .Some(n) { scalar(doc, n, mut w)? }
+                else { w.i64(1) }
+            }
+            "string" => w.str(string_example(doc, id))
+            _ => w.null()
+        }
+    }
+    let _ = trail.pop() ?? id
+    if w.len() > MAX_EXAMPLE { fail .Limit }
+}
+
+fn generated(doc: yaml.Doc, root: yaml.NodeId, schema: yaml.NodeId, input: bool) -> str fails { Error } {
+    let w = std.json.Writer.new()
+    let trail: Vec<yaml.NodeId> = []
+    let remaining = 2048u64
+    from_schema(doc, root, schema, input, mut w, mut trail, mut remaining)?
+    std.json.Writer.finish(move w)
+}

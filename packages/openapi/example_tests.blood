@@ -1,0 +1,65 @@
+namespace openapi
+
+test "preserve quoted scalars and literal reference-shaped keys in data" {
+    let source = r##"openapi: 3.1.0
+paths: { /test: { get: {} } }
+sample:
+  text: "true"
+  n: 42
+  user: "Павел"
+  flags: [false, null, true, '0007', -4]
+  $ref: "https://example.test/"
+"##
+    let s = parse(source)?
+    let .Some(sample) = s.doc.get(s.root, "sample") else { assert false; return }
+    let body = literal_json(s.doc, sample)?
+    assert body == r#"{"text":"true","n":42,"user":"Павел","flags":[false,null,true,"0007",-4],"$ref":"https://example.test/"}"#
+}
+
+test "readOnly and writeOnly apply throughout nested request and response examples" {
+    let s = parse(r##"openapi: 3.0.3
+paths: { /test: { get: {} } }
+components:
+  schemas:
+    Note:
+      type: object
+      properties:
+        id: { type: integer, readOnly: true }
+        title: { type: string, default: Hello }
+        label: { type: string, enum: [draft, ready] }
+        pinned: { type: boolean, example: false }
+        kind: { const: Note }
+        hint: { type: string, writeOnly: true, examples: [local] }
+        tags:
+          type: array
+          items: { type: [string, "null"], example: work }
+sample:
+  $ref: "#/components/schemas/Note"
+"##)?
+    let .Some(schema) = s.doc.get(s.root, "sample") else { assert false; return }
+    let request = generated(s.doc, s.root, schema, true)?
+    let reply = generated(s.doc, s.root, schema, false)?
+    assert request == r#"{"title":"Hello","label":"draft","pinned":false,"kind":"Note","hint":"local","tags":["work"]}"#
+    assert reply == r#"{"id":1,"title":"Hello","label":"draft","pinned":false,"kind":"Note","tags":["work"]}"#
+}
+
+test "cap recursive expansion, choose the first variant and bound oversized examples" {
+    let s = parse(r##"openapi: 3.1.0
+paths: { /test: { get: {} } }
+node:
+  properties:
+    value: { anyOf: [{ type: integer, minimum: 3 }, { type: string }] }
+    next: { $ref: "#/node" }
+"##)?
+    let .Some(schema) = s.doc.get(s.root, "node") else { assert false; return }
+    assert generated(s.doc, s.root, schema, true)? == r#"{"value":3,"next":null}"#
+    let large = parse("openapi: 3.1.0\npaths: { /test: { get: {} } }\nsample: ${std.text.repeat("A", MAX_EXAMPLE)}")?
+    let .Some(sample) = large.doc.get(large.root, "sample") else { assert false; return }
+    assert (try literal_json(large.doc, sample)) is .Err(.Limit)
+}
+
+test "distinguish structured JSON media types and ordinary text" {
+    assert Payload { mime: "Application/JSON; charset=utf-8" }.json()
+    assert Payload { mime: "application/problem+json" }.json()
+    assert !Payload { mime: "text/plain" }.json()
+}
