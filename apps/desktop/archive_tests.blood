@@ -102,3 +102,32 @@ test "cancelled imports discard staged entries even at the last checkpoint" {
         assert load_archive("log.har") is .Ok(a) && a.ids == [0u64] && a.selected == .Some(0)
     }
 }
+
+test "Ctrl I switches inspectors without dropping the selection or its projections" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed } {
+        let scene = ui.Scene.open<Msg>(512, 820.0, 560.0)
+        let shell = ui.Window.headless(.Dark)
+        let s = State { page: .History, archive: example_archive() }
+        let request = s.archive.request_text.clone()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        scene.input_with(mut s, .Key { key: .Char { ch: 105 }, mods: ui.Mods { cmd: true } }, draw,
+            |mut state, move msg, move cmds| { update(mut state, move msg, move cmds, 0) })
+        assert s.archive.panel == .Details && s.archive.selected == .Some(2)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        s.archive.query = "h2"
+        s.archive.refresh()
+        assert s.archive.ids == [2u64, 8u64]
+        assert s.archive.request_text == request && s.archive.panel == .Details
+        let _ = update(mut s, .Details, ui.Cmds.new<Msg>(), 0)
+        assert s.archive.panel == .Messages && s.archive.request_text == request
+    }
+}
+
+test "compact history rows leave room for paths and cap untrusted text" {
+    let layout = table_sizes(820.0)
+    assert layout.path >= 235.0
+    assert cell_text("/api/v1/cart/items/914", layout.path) == "/api/v1/cart/items/914"
+    assert cell_text(std.text.repeat("☕", 50), layout.path).ends_with("…")
+    assert cell_text("GET\nother", 100.0) == "GET other"
+    assert table_sizes(1230.0).path > layout.path
+}

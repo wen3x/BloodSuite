@@ -1,0 +1,93 @@
+namespace desktop
+
+priv fn phase_name(phase: history.Phase) -> str {
+    match phase {
+        .Blocked => "Blocked"
+        .Dns => "DNS"
+        .Connect => "Connect"
+        .Tls => "  TLS"
+        .Send => "Send"
+        .Wait => "Wait"
+        .Receive => "Receive"
+    }
+}
+
+priv fn phase_color(phase: history.Phase, p: Palette) -> ui.Color {
+    match phase {
+        .Blocked => p.dim
+        .Dns | .Send => p.amber
+        .Connect | .Receive => p.blue
+        .Tls => p.accent
+        .Wait => p.green
+    }
+}
+
+priv fn phase_bar(mut v: ui.View<Msg>, p: Palette, span: history.Span, width: f32, extent: f64) {
+    let left = if extent > 0.0 { (span.start / extent).to_f32() * width } else { 0.0 }
+    let length = if extent > 0.0 { (span.duration / extent).to_f32() * width } else { 0.0 }
+    let ink = phase_color(span.phase, p)
+    v.row("track", ui.Box {
+        w: .Fixed(width), h: .Fixed(9.0)
+        style: v.style(ui.Style { bg: .Some(p.raised), radius: 3.0 })
+    }) { mut v =>
+        if span.duration > 0.0 {
+            let start = std.f32.min(left, width - 2.0)
+            if start > 0.0 { v.spacer("start", .Fixed(start), .Hug) }
+            let size = std.f32.clamp(length, 2.0, width - start)
+            v.rect("filled", ui.Box {
+                w: .Fixed(size), h: .Fill, style: v.style(ui.Style { bg: .Some(ink), radius: 3.0 })
+            })
+        }
+    }
+}
+
+priv fn chart(mut v: ui.View<Msg>, p: Palette, graph: history.Timeline, width: f32) {
+    let compact = v.height() < 630.0
+    let gap = if compact { 2.0 } else { 7.0 }
+    let row_height = if compact { 17.0 } else { 22.0 }
+    v.scroll("timings", ui.Box { h: .Fill, gap, pad: ui.Insets.xy(16.0, if compact { 6.0 } else { 14.0 }), style: surface(mut v, p.base) }) { mut v =>
+        if graph.spans.len() == 0 {
+            label(mut v, "empty", "No phase timings were recorded.", p.dim, 14.0, ui.FACE_REGULAR)
+        }
+        let track = std.f32.max(42.0, width - 235.0)
+        for i in 0..graph.spans.len() {
+            let span = graph.spans[i]
+            v.row_ix(i, ui.Box { align: .Center, h: .Fixed(row_height), gap: 9.0 }) { mut v =>
+                v.text_box("name", phase_name(span.phase), .Fixed(78.0), .Hug, v.style(type_style(p.text, 13.0, ui.FACE_MEDIUM)))
+                phase_bar(mut v, p, span, track, graph.extent)
+                v.space()
+                label(mut v, "time", duration_label(span.duration), p.text, 12.0, ui.FACE_MONO)
+            }
+        }
+    }
+}
+
+fn details_view(mut v: ui.View<Msg>, p: Palette, row: history.Row, reveal: bool, width: f32) {
+    let graph = history.timeline(row.record.timings, row.record.duration_ms)
+    let half = (width - 1.0) / 2.0
+    let head = ui.Box { h: .Fixed(45.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0), style: surface(mut v, p.surface) }
+    v.row("details", ui.Box { h: .Fill }) { mut v =>
+        v.col("about", ui.Box { w: .Fixed(half), h: .Fill }) { mut v =>
+            v.row("heading", head) { mut v =>
+                label(mut v, "name", "Connection", p.text, 14.0, ui.FACE_SEMIBOLD)
+                label(mut v, "proto", row.protocol.label(), p.blue, 13.0, ui.FACE_MONO)
+                v.space()
+                button(mut v, "copy", "Copy", p, .Normal, .CopyDetails)
+            }
+            rule(mut v, "rule", p)
+            v.scroll("body", ui.Box { h: .Fill, pad: ui.Insets.xy(15.0, 10.0) }) { mut v =>
+                v.text_box("details", history.details(row, reveal), .Fill, .Hug, v.style(type_style(p.text, 13.0, ui.FACE_MONO)))
+            }
+        }
+        v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fill, style: surface(mut v, p.line) })
+        v.col("timeline", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("heading", head) { mut v =>
+                label(mut v, "title", "Timing", p.text, 14.0, ui.FACE_SEMIBOLD)
+                v.space()
+                label(mut v, "total", "Total  ${duration_label(row.record.duration_ms)}", p.dim, 12.0, ui.FACE_MONO)
+            }
+            rule(mut v, "rule", p)
+            chart(mut v, p, graph, half)
+        }
+    }
+}

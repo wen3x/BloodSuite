@@ -47,13 +47,41 @@ priv fn title_cell(mut v: ui.View<Msg>, name: str, width: ui.Sizing, p: Palette,
     v.button_box(name, "$name$arrow", width, .Fixed(30.0), style, .Sort(column))
 }
 
-priv fn table_head(mut v: ui.View<Msg>, p: Palette, order: history.Order) {
+@derive(Copy)
+struct TableSizes {
+    method: f32 = 88.0
+    host: f32 = 180.0
+    protocol: f32 = 83.0
+    status: f32 = 75.0
+    path: f32 = 0.0
+}
+
+fn table_sizes(width: f32) -> TableSizes {
+    let c = if width < 990.0 {
+        TableSizes { method: 70.0, host: 133.0, protocol: 74.0, status: 56.0 }
+    } else { TableSizes {} }
+    // Row padding, six gaps, the original index and time are fixed.
+    c.path = std.f32.max(1.0, width - 40.0 - 48.0 - 62.0 - 94.0 - c.method - c.host - c.protocol - c.status)
+    c
+}
+
+fn cell_text(value: str, width: f32) -> str {
+    let bytes = std.f32.clamp(width / 8.0, 2.0, 200.0).to_u64()
+    let short = history.clip(value, bytes - 1)
+    if short.contains("\n") || short.contains("\r") || short.contains("\t") {
+        return std.text.replace(std.text.replace(std.text.replace(short, "\n", " "), "\r", " "), "\t", " ")
+    }
+    move short
+}
+
+priv fn table_head(mut v: ui.View<Msg>, p: Palette, order: history.Order, c: TableSizes) {
     v.row("columns", ui.Box { style: surface(mut v, p.surface), pad: ui.Insets.xy(20.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
         title_cell(mut v, "#", .Fixed(62.0), p, order, .Number)
-        title_cell(mut v, "Method", .Fixed(88.0), p, order, .Method)
-        title_cell(mut v, "Host", .Fixed(180.0), p, order, .Host)
+        title_cell(mut v, "Method", .Fixed(c.method), p, order, .Method)
+        title_cell(mut v, "Host", .Fixed(c.host), p, order, .Host)
         title_cell(mut v, "Path", .Fill, p, order, .Path)
-        title_cell(mut v, "Status", .Fixed(75.0), p, order, .Status)
+        title_cell(mut v, "Protocol", .Fixed(c.protocol), p, order, .Protocol)
+        title_cell(mut v, "Status", .Fixed(c.status), p, order, .Status)
         title_cell(mut v, "Time", .Fixed(94.0), p, order, .Duration)
     }
 }
@@ -62,7 +90,7 @@ priv fn cell(mut v: ui.View<Msg>, key: str, value: str, width: ui.Sizing, ink: u
     v.text_box(key, value, width, .Hug, v.style(type_style(ink, 12.5, ui.FACE_MONO)))
 }
 
-priv fn table_row(mut v: ui.View<Msg>, p: Palette, a: Archive, pos: u64) {
+priv fn table_row(mut v: ui.View<Msg>, p: Palette, a: Archive, pos: u64, c: TableSizes) {
     let id = a.ids[pos]
     let row = a.rows[id]
     let code = row.record.response.status
@@ -77,10 +105,11 @@ priv fn table_row(mut v: ui.View<Msg>, p: Palette, a: Archive, pos: u64) {
     v.row_ix(id, ui.Box { h: .Fixed(29.0), style, pad: ui.Insets.xy(20.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
         let flag = if row.marked { " *" } else { "" }
         cell(mut v, "id", "${id + 1}$flag", .Fixed(62.0), if chosen { p.accent } else { p.dim })
-        cell(mut v, "method", history.clip(method, 10), .Fixed(88.0), method_color(method, p))
-        cell(mut v, "host", history.clip(row.route.host, 21), .Fixed(180.0), p.dim)
-        cell(mut v, "path", history.clip(row.route.path, 200), .Fill, p.text)
-        cell(mut v, "status", if code == 0 { "—" } else { "$code" }, .Fixed(75.0), status_color(code, p))
+        cell(mut v, "method", cell_text(method, c.method), .Fixed(c.method), method_color(method, p))
+        cell(mut v, "host", cell_text(row.route.host, c.host), .Fixed(c.host), p.dim)
+        cell(mut v, "path", cell_text(row.route.path, c.path), .Fill, p.text)
+        cell(mut v, "protocol", row.protocol.label(), .Fixed(c.protocol), p.dim)
+        cell(mut v, "status", if code == 0 { "—" } else { "$code" }, .Fixed(c.status), status_color(code, p))
         cell(mut v, "time", duration_label(time), .Fixed(94.0), p.dim)
     }
     v.on_click(.Select(pos))
@@ -143,8 +172,10 @@ fn history_view(s: State, mut v: ui.View<Msg>, p: Palette) {
     }
     let height = v.height()
     let width = v.width()
+    let sizes = table_sizes(width)
     let size = rows_visible(height)
     history_keys(mut v, size)
+    v.key(.Char { ch: 105 }, ui.Mods { cmd: true }, .Details)
     v.key(.Char { ch: 114 }, ui.Mods { cmd: true }, .Repeat(.FromArchive))
     let total = a.ids.len()
     let first = a.start(size)
@@ -152,10 +183,10 @@ fn history_view(s: State, mut v: ui.View<Msg>, p: Palette) {
     v.col("history", ui.Box { h: .Fill }) { mut v =>
         toolbar(s, mut v, p)
         rule(mut v, "topRule", p)
-        table_head(mut v, p, a.order)
+        table_head(mut v, p, a.order, sizes)
         rule(mut v, "headRule", p)
         v.col("rows", ui.Box {}) { mut v =>
-            for pos in first..end { table_row(mut v, p, a, pos) }
+            for pos in first..end { table_row(mut v, p, a, pos, sizes) }
             if total == 0 {
                 v.row("empty", ui.Box { pad: ui.Insets.all(20.0) }) { mut v =>
                     label(mut v, "empty", "No matching requests", p.dim, 14.0, ui.FACE_REGULAR)
@@ -180,13 +211,16 @@ fn history_view(s: State, mut v: ui.View<Msg>, p: Palette) {
                 button(mut v, "mark", if a.rows[id].marked { "Unmark" } else { "Mark" }, p, .Normal, .Mark)
                 field(mut v, "note", "Add a note", a.rows[id].note, p, |move text| { Msg.Note(move text) })
                 v.on_key(.Enter, ui.Mods {}, .LeaveField)
+                button(mut v, "details", if width < 1000.0 { "Details" } else { "Details  Ctrl I" }, p, if a.panel == .Details { .Active } else { .Normal }, .Details)
                 button(mut v, "repeat", if width < 1000.0 { "Repeat" } else { "Repeater  Ctrl R" }, p, .Normal, .Repeat(.FromArchive))
                 button(mut v, "reveal", if a.reveal { "Mask fields" } else { "Reveal fields" }, p, if a.reveal { .Active } else { .Muted }, .Reveal)
             } else { v.space() }
             button(mut v, "clear", "Close log", p, .Muted, .Clear)
         }
         rule(mut v, "paneRule", p)
-        if a.selected is .Some(_) {
+        if a.panel == .Details && a.selected is .Some(id) {
+            details_view(mut v, p, a.rows[id], a.reveal, width)
+        } else if a.selected is .Some(_) {
             v.row("inspectors", ui.Box { h: .Fill }) { mut v =>
                 let left = pane_width(width, s.split)
                 inspector(mut v, p, a, .Request, left)

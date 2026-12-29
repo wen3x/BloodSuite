@@ -34,6 +34,8 @@ enum Msg {
     Travel { size: u64, direction: Travel }
     Wheel { size: u64, delta: f32, precise: bool }
     Mode { side: history.Side, mode: history.ViewMode }
+    Details
+    CopyDetails
     Reveal
     Mark
     Note(str)
@@ -182,6 +184,14 @@ fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui
         .Travel { size, direction } => s.archive.travel(size, direction)
         .Wheel { size, delta, precise } => s.archive.scroll_rows(size, delta, precise)
         .Mode { side, mode } => s.archive.mode(side, mode)
+        .Details => {
+            s.archive.panel = if s.archive.panel == .Details { .Messages } else { .Details }
+        }
+        .CopyDetails => {
+            if s.archive.selected is .Some(id) {
+                s.notice = copy_status(host, history.details(s.archive.rows[id], s.archive.reveal))
+            }
+        }
         .Reveal => {
             s.archive.reveal = !s.archive.reveal
             if s.archive.selected is .Some(id) { s.archive.inspect(id) }

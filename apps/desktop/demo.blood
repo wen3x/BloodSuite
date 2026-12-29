@@ -19,7 +19,7 @@ priv fn sample(method: str, path: str, code: u64, ms: f64, body: str, result: st
         422 => "Unprocessable Content"
         _ => "Service Unavailable"
     }
-    wire.Exchange {
+    let exchange = wire.Exchange {
         request: wire.Request {
             method: method.clone(), url: "http://localhost:4000$path", protocol: "HTTP/1.1"
             headers: move hs, body: move payload
@@ -34,6 +34,27 @@ priv fn sample(method: str, path: str, code: u64, ms: f64, body: str, result: st
         }
         duration_ms: ms
     }
+    if code == 201 || code == 204 {
+        exchange.request.url = "https://localhost:4000$path"
+        exchange.request.protocol = "h2"
+        for field in mut exchange.request.headers { field.name = std.text.lower(field.name) }
+        for field in mut exchange.response.headers { field.name = std.text.lower(field.name) }
+        exchange.response.protocol = "h2"
+        exchange.response.reason = ""
+        exchange.connection = "17"
+        exchange.stream_id = if code == 201 { .Some(1) } else { .Some(3) }
+        if code == 201 {
+            exchange.started = "2026-03-01T10:00:00.000Z"
+            exchange.timings = wire.Timings {
+                blocked: 2.0, dns: 4.0, connect: 18.0, tls: 12.0
+                send: 1.0, wait: 35.0, receive: 7.0
+            }
+        } else {
+            exchange.started = "2026-03-01T10:00:04.000Z"
+            exchange.timings = wire.Timings { blocked: 0.0, send: 1.0, wait: 18.0, receive: 0.0 }
+        }
+    }
+    move exchange
 }
 
 fn example_log() -> Vec<wire.Exchange> {

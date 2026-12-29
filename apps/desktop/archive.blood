@@ -1,5 +1,8 @@
 namespace desktop
 
+@derive(Copy, Eq)
+enum Panel { Messages, Details }
+
 struct Archive {
     name: str = ""
     rows: Vec<history.Row> = []
@@ -13,6 +16,7 @@ struct Archive {
     follow: bool = true
     wheel: f32 = 0.0
     reveal: bool = false
+    panel: Panel = .Messages
     request_mode: history.ViewMode = .Raw
     response_mode: history.ViewMode = .Pretty
     request_text: str = ""

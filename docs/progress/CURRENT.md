@@ -17,4 +17,6 @@ M3 now has an opt-in HTTP/1.1 listener for the [local browser lab](../guides/bro
 
 The lab is limited to one waiting request and a local store. It records reconstructed HTTP fields. It does not configure a general browser proxy.
 
-M4 introduces [Repeater](../guides/repeater.md) for the in-memory Store API. Verified on X11 at 1230 × 812 and 820 × 560. Copied a History request with Ctrl+R, sent it, changed the quantity, sent again and restored the earlier request. The second response remained available after cancelling a delayed send. Clipboard paste, duplication, tab switching and the close prompt were exercised in the native window. Protocol views and durable project sessions remain ahead.
+M4 introduces [Repeater](../guides/repeater.md) for the in-memory Store API. Verified on X11 at 1230 × 812 and 820 × 560. Copied a History request with Ctrl+R, sent it, changed the quantity, sent again and restored the earlier request. The second response remained available after cancelling a delayed send. Clipboard paste, duplication, tab switching and the close prompt were exercised in the native window.
+
+M5 begins with [protocol details](../guides/http-details.md) for local archives. The HTTP version column, aliases, connection and optional stream ID, derived pseudo-headers and timing chart work on HARs. Tested the demo with Ctrl+I at 1230 × 812 and 820 × 560. Checked that filtering to two HTTP/2 rows and moving between them refreshes both panels. The graph excludes unreported phases and keeps TLS within connect when recorded together.
