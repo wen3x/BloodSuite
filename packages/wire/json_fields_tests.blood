@@ -1,0 +1,52 @@
+namespace wire
+
+test "address individual scalar ranges without changing surrounding data" {
+    let source = r#" {
+  "title" : "Café", "marks": [true, null, {"x/y~z": -5.00E+1}],
+  "title" : "second", "id": 90071992547409931234
+}  "#
+    let fields = JsonFields.read(source)?
+    assert !fields.truncated && fields.items.len() == 6 && fields.matches(source)
+    assert fields.items[0].pointer == "/title" && fields.value(0) == r#""Café""#
+    assert fields.items[1].pointer == "/marks/0" && fields.items[1].kind == .Bool
+    assert fields.items[2].pointer == "/marks/1" && fields.value(2) == "null"
+    assert fields.items[3].pointer == "/marks/2/x~1y~0z" && fields.value(3) == "-5.00E+1"
+    assert fields.items[4].pointer == "/title" && fields.value(4) == r#""second""#
+    let updated = fields.replace(4, r#"  "Второй"  "#, FIELD_DOCUMENT)?
+    assert updated == std.text.replace(source, "second", "Второй") && !fields.matches(updated)
+    assert fields.replace(1, "false", source.len + 1)? == std.text.replace(source, "true", "false")
+    assert fields.value(4) == r#""second""# && fields.value(5) == "90071992547409931234"
+}
+
+test "invalid revisions never turn one field into another document" {
+    let fields = JsonFields.read(r#"{"x":0}"#)?
+    for value in ["", "one", "2 4", "1,", r#"1,"y":2"#, r#""unterminated"#, "NaN", "01", r#""\udfff""#] {
+        assert (try fields.replace(0, value, FIELD_DOCUMENT)) is .Err(.Invalid)
+    }
+    assert (try fields.replace(0, "[true]", FIELD_DOCUMENT)) is .Err(.Nested)
+    assert (try fields.replace(0, "true", 7)) is .Err(.Size)
+    assert (try fields.replace(1, "2", 16)) is .Err(.Missing)
+    assert fields.value(1) == "" && fields.value(0) == "0"
+    assert fields.replace(0, "false", 11)? == r#"{"x":false}"#
+}
+
+test "root and empty cases remain distinct and a long list is bounded" {
+    let root = JsonFields.read("   true  ")?
+    assert root.items.len() == 1 && root.items[0].pointer == "" && root.value(0) == "true"
+    assert root.replace(0, "null", 16)? == "   null  "
+    assert JsonFields.read("{}")?.items.len() == 0
+    assert (try JsonFields.read("1 false")) is .Err(.Invalid)
+    let values = std.text.repeat("0,", FIELD_LIMIT)
+    let full = JsonFields.read("[$values 10]")?
+    assert full.items.len() == FIELD_LIMIT && full.truncated
+    assert (try JsonFields.read("[$values nope]")) is .Err(.Invalid)
+    assert (try JsonFields.read(std.text.repeat("1", FIELD_DOCUMENT + 1))) is .Err(.Size)
+    let head = std.text.repeat("[", 34)
+    let tail = std.text.repeat("]", 34)
+    assert (try JsonFields.read("${head}0$tail")) is .Err(.Nested)
+}
+
+test "control characters in keys stay escaped in table labels" {
+    let list = JsonFields.read(r#"{"a\nb":true,"x\u0000y":false}"#)?
+    assert list.items[0].pointer == r#"/a\nb"# && !list.items[1].pointer.contains("\0")
+}

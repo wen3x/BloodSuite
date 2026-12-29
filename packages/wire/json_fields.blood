@@ -1,0 +1,104 @@
+/// Index JSON scalars by byte range for precise local edits. No round trip
+/// through floating point or a map, even with repeated keys or large IDs.
+namespace wire
+
+pub const FIELD_LIMIT: u64 = 256
+pub const FIELD_DOCUMENT: u64 = 65_536
+priv const POINTER_BYTES: u64 = 256
+
+@derive(Copy, Eq, Show)
+pub enum FieldError { Invalid, Nested, Size, Missing }
+
+pub struct JsonField {
+    pointer: str
+    kind: std.json.Kind
+    priv start: u64
+    priv end: u64
+}
+
+pub struct JsonFields {
+    priv source: str = ""
+    items: Vec<JsonField> = []
+    truncated: bool = false
+}
+
+priv fn child_path(parent: str, key: str) -> str {
+    if parent.len > POINTER_BYTES { return parent.clone() }
+    let raw = std.text.replace(std.text.replace(key, "~", "~0"), "/", "~1")
+    // Keep every label on one line, including escaped controls in keys.
+    let quoted = std.json.encode(raw)
+    let label = quoted[1..quoted.len - 1]
+    let next = parent.clone()
+    let _ = append_bounded(mut next, "/$label", POINTER_BYTES)
+    move next
+}
+
+priv fn walk_fields(mut p: std.json.Pull, mut result: JsonFields, path: str, depth: u64) fails { std.json.Bad, FieldError } {
+    if depth > 32 { fail FieldError.Nested }
+    if result.items.len() >= FIELD_LIMIT {
+        result.truncated = true
+        p.skip_value()?
+        return
+    }
+    let kind = p.peek_kind()?
+    if kind == .Object {
+        p.enter_object()?
+        while p.next_field_key()? is .Some(raw) {
+            let key = std.json.key_str(raw)?
+            let next = child_path(path, key)
+            walk_fields(mut p, mut result, next, depth + 1)?
+        }
+    } else if kind == .Array {
+        p.enter_array()?
+        let index = 0u64
+        while p.next_elem_kind()? is .Some(_) {
+            let next = child_path(path, "$index")
+            walk_fields(mut p, mut result, next, depth + 1)?
+            index += 1
+        }
+    } else {
+        let n = p.read_raw()?.len
+        let end = p.offset()
+        result.items.push(JsonField { pointer: path.clone(), kind, start: end - n, end })
+    }
+}
+
+/// The list owns a snapshot. Byte offsets are never applied to a different
+/// body, even if a new request has the very same field names.
+pub fn JsonFields.read(source: str) -> JsonFields fails { FieldError } {
+    if source.len > FIELD_DOCUMENT { fail .Size }
+    let result = JsonFields {}
+    let p = std.json.Pull.with_surrogates(source, .Reject)
+    try { walk_fields(mut p, mut result, "", 0)? } catch {
+        std.json.Bad { .. } => fail .Invalid
+        _ => ?
+    }
+    if !p.at_end() { fail .Invalid }
+    result.source = source.clone()
+    move result
+}
+
+pub fn JsonFields.value(fields: JsonFields, index: u64) -> str {
+    if index >= fields.items.len() { return "" }
+    let item = fields.items[index]
+    fields.source[item.start..item.end].clone()
+}
+
+pub fn JsonFields.replace(fields: JsonFields, index: u64, input: str, limit: u64) -> str fails { FieldError } {
+    if index >= fields.items.len() { fail .Missing }
+    if input.len > FIELD_DOCUMENT { fail .Size }
+    let value = input.trim()
+    let p = std.json.Pull.with_surrogates(value, .Reject)
+    let .Ok(kind) = try p.peek_kind() else { fail .Invalid }
+    if kind == .Array || kind == .Object { fail .Nested }
+    if (try p.skip_value()) is .Err(_) || !p.at_end() { fail .Invalid }
+    let item = fields.items[index]
+    let length = fields.source.len - (item.end - item.start) + value.len
+    if length > limit || length > FIELD_DOCUMENT { fail .Size }
+    let updated = fields.source[..item.start].clone()
+    updated.push(value)
+    updated.push(fields.source[item.end..])
+    move updated
+}
+
+pub fn JsonFields.matches(fields: JsonFields, body: str) -> bool { fields.source == body }
