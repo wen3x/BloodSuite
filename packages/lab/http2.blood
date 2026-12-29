@@ -1,0 +1,232 @@
+/// One cleartext prior-knowledge connection between two Blood HTTP/2 engines.
+/// Only byte buffers connect the peers. A completed request waits on the
+/// server until the caller answers it or sends RST_STREAM from the client.
+namespace lab
+
+priv const MAX_ACTIVE: u64 = 12
+
+@derive(Copy, Eq, Show)
+pub enum Fault { InvalidDraft, Missing, Busy, Protocol }
+
+struct Flight {
+    key: u64
+    id: u32
+    received: store.Draft
+    request_fields: str
+    trace: str
+}
+
+pub struct Transfer {
+    stream: u32
+    connection: u64
+    cart: store.Cart
+    response: wire.Response
+    request_fields: str
+    trace: str
+}
+
+pub struct Http2 {
+    priv client: http.H2Conn
+    priv server: http.H2Conn
+    priv up: std.bytes.Bytes
+    priv down: std.bytes.Bytes
+    priv flights: Vec<Flight> = []
+    priv serial: u64 = 1
+    priv ready: bool = false
+    priv resets: u64 = 0
+}
+
+pub fn Http2.new() -> Http2 {
+    let config = http.H2Config { max_streams: 12, max_body: store.MAX_BODY, max_buffered: store.MAX_BODY * MAX_ACTIVE }
+    let up = std.bytes.Bytes.new()
+    let down = std.bytes.Bytes.new()
+    let client = http.H2Conn.open(.Client, config, mut up)
+    let server = http.H2Conn.open(.Server, config, mut down)
+    Http2 { client: move client, server: move server, up: move up, down: move down }
+}
+
+pub fn Http2.active(link: Http2) -> u64 { link.flights.len() }
+
+priv fn Http2.locate(link: Http2, key: u64) -> Option<u64> {
+    for i in 0..link.flights.len() {
+        if link.flights[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Http2.renew(mut link: Http2) {
+    let serial = link.serial + 1
+    link = Http2.new()
+    link.serial = serial
+}
+
+priv fn consume(mut conn: http.H2Conn, mut src: std.bytes.Bytes, mut ack: std.bytes.Bytes)
+    -> Option<http.H2Event> fails { Fault } {
+    let at = 0u64
+    let result = try conn.receive(src.view_of(), mut at, mut ack)
+    if at != src.len() { fail .Protocol }
+    src.clear()
+    match move result {
+        .Ok(evt) => move evt
+        .Err(_) => fail .Protocol
+    }
+}
+
+// Flush SETTINGS, acknowledgements and any automatic flow-control updates.
+// The two engines are local, so this pass never waits for additional bytes.
+priv fn Http2.controls(mut link: Http2) fails { Fault } {
+    for _ in 0..4 {
+        if link.up.len() > 0 && consume(mut link.server, mut link.up, mut link.down)? is .Some(_) { fail .Protocol }
+        if link.down.len() > 0 && consume(mut link.client, mut link.down, mut link.up)? is .Some(_) { fail .Protocol }
+        if link.up.len() == 0 && link.down.len() == 0 {
+            link.ready = true
+            return
+        }
+    }
+    fail .Protocol
+}
+
+priv fn message(d: store.Draft) -> http.H2Message {
+    let req = http.H2Message { headers: [
+        http.H2Field.new(":method", d.method),
+        http.H2Field.new(":scheme", "http"),
+        http.H2Field.new(":authority", "store.test"),
+        http.H2Field.new(":path", d.target),
+        http.H2Field.new("accept", "application/json")
+    ] }
+    if d.method == "POST" || d.method == "PATCH" {
+        req.headers.push(http.H2Field.new("content-type", "application/json"))
+        req.headers.push(http.H2Field.new("content-length", "${d.body.len}"))
+        req.body.push_bytes(d.body)
+    }
+    move req
+}
+
+priv fn decoded(req: http.H2Message) -> store.Draft fails { Fault } {
+    let .Some(method): Option<str> = try http.h2_text(req.headers, ":method") else { fail .Protocol }
+    let .Some(target): Option<str> = try http.h2_text(req.headers, ":path") else { fail .Protocol }
+    let .Ok(body) = try std.bytes.to_str(req.body.view_of()) else { fail .Protocol }
+    store.Draft { method: move method, target: move target, body: move body }
+}
+
+priv fn field_text(fields: [http.H2Field]) -> str fails { Fault } {
+    let out = ""
+    for h in fields {
+        let .Ok(name) = try std.bytes.to_str(h.name.view_of()) else { fail .Protocol }
+        let .Ok(value) = try std.bytes.to_str(h.value.view_of()) else { fail .Protocol }
+        out.push("$name: $value\n")
+    }
+    move out
+}
+
+// Inspect only frame envelopes emitted by our own encoder. Exclude connection
+// control traffic from stream totals. Payloads are never copied into the trace.
+priv fn trace_frames(src: [u8], expected: u32, direction: str) -> str fails { Fault } {
+    let out = ""
+    let at = 0u64
+    while at < src.len {
+        if src.len - at < 9 { fail .Protocol }
+        let length = std.bytes.load_u24_be(src, at).to_u64()
+        let id = std.bytes.load_u32_be(src, at + 5) & 0x7fff_ffffu32
+        if length > src.len - at - 9 { fail .Protocol }
+        if id == expected {
+            let .Some(kind) = http.H2FrameKind.from_u8(src[at + 3]) else { fail .Protocol }
+            let flags = http.H2Flags.from_u8(src[at + 4])
+            let name = match kind {
+                .Headers => "HEADERS"
+                .Data => "DATA"
+                .Continuation => "CONTINUATION"
+                .RstStream => "RST_STREAM"
+                _ => "CONTROL"
+            }
+            out.push("$direction  $name  $length B")
+            if (kind == .Headers || kind == .Continuation) && flags.end_headers() { out.push("  END_HEADERS") }
+            if (kind == .Headers || kind == .Data) && flags.end_stream() { out.push("  END_STREAM") }
+            out.push("\n")
+        }
+        at += length + 9
+    }
+    move out
+}
+
+priv fn Http2.dispatch(mut link: Http2, key: u64, draft: store.Draft) -> u32 fails { Fault } {
+    if !link.ready { link.controls()? }
+    let .Ok(id) = try link.client.request(message(draft), mut link.up) else { fail .Protocol }
+    let trace = trace_frames(link.up.view_of(), id, "→")?
+    let .Some(.Message { stream, message: req }) = consume(mut link.server, mut link.up, mut link.down)? else { fail .Protocol }
+    if stream != id { fail .Protocol }
+    link.controls()?
+    let received = decoded(req)?
+    if received != draft { fail .Protocol }
+    let fields = field_text(req.headers)?
+    link.flights.push(Flight { key, id, received: move received, request_fields: move fields, trace: move trace })
+    id
+}
+
+pub fn Http2.start(mut link: Http2, key: u64, draft: store.Draft) -> u32 fails { Fault } {
+    if draft.issue() != "" { fail .InvalidDraft }
+    if link.flights.len() >= MAX_ACTIVE || link.locate(key) is .Some(_) { fail .Busy }
+    // Retire idle connections before the protocol library's reset limit.
+    if link.resets >= 96 && link.flights.len() == 0 { link.renew() }
+    if link.resets >= 112 { fail .Busy }
+    match try link.dispatch(key, draft) {
+        .Ok(id) => id
+        .Err(_) => { link.renew(); fail .Protocol }
+    }
+}
+
+priv fn Http2.answer(mut link: Http2, move f: Flight, cart: store.Cart) -> Transfer fails { Fault } {
+    let next = cart
+    let applied = next.apply(f.received)
+    let .Some(content) = applied.body.content else { fail .Protocol }
+    let res = http.H2Message.response(applied.status.to_u16(), content)
+    res.headers.push(http.H2Field.new("content-type", "application/json"))
+    if (try link.server.respond(f.id, move res, mut link.down)) is .Err(_) { fail .Protocol }
+    let frames = trace_frames(link.down.view_of(), f.id, "←")?
+    let .Some(.Message { stream, message: reply }) = consume(mut link.client, mut link.down, mut link.up)? else { fail .Protocol }
+    link.controls()?
+    if stream != f.id { fail .Protocol }
+    let .Some(status): Option<str> = try http.h2_text(reply.headers, ":status") else { fail .Protocol }
+    let .Ok(body) = try std.bytes.to_str(reply.body.view_of()) else { fail .Protocol }
+    if status != "${applied.status}" || body != content { fail .Protocol }
+    let result = wire.Response {
+        status: applied.status, protocol: "HTTP/2"
+        body: wire.Body { mime: "application/json", content: .Some(move body) }
+    }
+    for field in reply.headers {
+        if field.named(":status") { continue }
+        let .Ok(name) = try std.bytes.to_str(field.name.view_of()) else { fail .Protocol }
+        let .Ok(value) = try std.bytes.to_str(field.value.view_of()) else { fail .Protocol }
+        result.headers.push(wire.Header { name: move name, value: move value })
+    }
+    let trace = "HTTP/2   Connection ${link.serial}   Stream $stream\n\n${f.trace}$frames\n${f.request_fields}\n${field_text(reply.headers)?}"
+    Transfer {
+        stream, connection: link.serial, cart: next, response: move result
+        request_fields: f.request_fields.clone(), trace: move trace
+    }
+}
+
+pub fn Http2.finish(mut link: Http2, key: u64, cart: store.Cart) -> Transfer fails { Fault } {
+    let .Some(i) = link.locate(key) else { fail .Missing }
+    let .Ok(f) = try link.flights.remove(i) else { fail .Missing }
+    match move (try link.answer(move f, cart)) {
+        .Ok(result) => move result
+        .Err(_) => { link.renew(); fail .Protocol }
+    }
+}
+
+priv fn Http2.reset_stream(mut link: Http2, id: u32) fails { Fault } {
+    link.client.cancel(id, mut link.up)
+    let .Some(.Reset { stream, code }) = consume(mut link.server, mut link.up, mut link.down)? else { fail .Protocol }
+    if stream != id || code != http.H2Code.Cancel.to_u32() { fail .Protocol }
+    link.controls()?
+    link.resets += 1
+}
+
+pub fn Http2.cancel(mut link: Http2, key: u64) -> bool {
+    let .Some(i) = link.locate(key) else { return false }
+    let .Ok(f) = try link.flights.remove(i) else { return false }
+    if (try link.reset_stream(f.id)) is .Ok(_) { return true }
+    link.renew()
+    false
+}

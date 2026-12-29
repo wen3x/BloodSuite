@@ -1,0 +1,71 @@
+namespace lab
+
+test "HTTP/2 keeps independent in-flight requests and delivers out-of-order responses" {
+    let link = Http2.new()
+    let empty = store.Cart.new()
+    let first = link.start(11, store.Draft {})?
+    let second = link.start(12, store.Draft { method: "GET", target: "/api/v1/cart", body: "" })?
+    assert first == 1 && second == 3 && link.active() == 2
+    assert link.client.active() == 2 && link.server.active() == 2
+    let read = link.finish(12, empty)?
+    assert read.stream == second && read.response.status == 200
+    assert read.response.protocol == "HTTP/2" && read.response.reason == ""
+    assert read.response.body.content is .Some(text) && text.contains("\"total\":0")
+    assert read.trace.contains("END_HEADERS  END_STREAM")
+    assert read.trace.contains(":status: 200") && read.trace.contains("←  DATA")
+    let write = link.finish(11, empty)?
+    assert write.connection == read.connection && write.stream == first
+    assert write.response.status == 201 && write.cart != empty
+    assert write.response.body.content is .Some(text) && text.contains("\"total\":98")
+    assert write.request_fields.contains(":authority: store.test")
+    assert write.trace.contains("→  HEADERS") && write.trace.contains("→  DATA  29 B  END_STREAM")
+    assert write.trace.contains("←  DATA") && !write.trace.contains("productId")
+    assert link.active() == 0 && link.client.active() == 0 && link.server.active() == 0
+}
+
+test "a reset only cancels the chosen stream and cannot be delivered twice" {
+    let link = Http2.new()
+    let cart = store.Cart.new()
+    assert link.start(1, store.Draft {})? == 1
+    assert link.start(2, store.Draft {})? == 3
+    assert link.cancel(1) && !link.cancel(1)
+    assert link.client.active() == 1 && link.server.active() == 1
+    assert (try link.finish(1, cart)) is .Err(.Missing)
+    let ok = link.finish(2, cart)?
+    assert ok.response.status == 201 && ok.stream == 3
+    assert link.start(3, store.Draft {})? == 5
+    assert link.cancel(3)
+    assert link.client.active() == 0 && link.server.active() == 0
+}
+
+test "invalid and duplicate sends never consume another stream" {
+    let link = Http2.new()
+    assert (try link.start(1, store.Draft { target: "/" })) is .Err(.InvalidDraft)
+    assert link.start(1, store.Draft {})? == 1
+    assert (try link.start(1, store.Draft {})) is .Err(.Busy)
+    for i in 2..MAX_ACTIVE+1 { let _ = link.start(i, store.Draft {})? }
+    assert link.active() == MAX_ACTIVE
+    assert (try link.start(33, store.Draft {})) is .Err(.Busy)
+    for i in 1..MAX_ACTIVE+1 { assert link.cancel(i) }
+    assert link.active() == 0
+}
+
+test "stream capacity recovers across large bodies and connection rotation" {
+    let link = Http2.new()
+    let data = store.Draft { body: std.text.repeat("x", store.MAX_BODY) }
+    for round in 0..3u64 {
+        for i in 0..MAX_ACTIVE { let _ = link.start(round * MAX_ACTIVE + i, data)? }
+        for j in 0..MAX_ACTIVE {
+            let result = link.finish(round * MAX_ACTIVE + (MAX_ACTIVE - 1 - j), store.Cart.new())?
+            assert result.response.status == 422
+            assert result.trace.contains("DATA  8192 B")
+        }
+    }
+    for i in 0..100u64 {
+        let _ = link.start(i, store.Draft {})?
+        assert link.cancel(i)
+    }
+    let _ = link.start(101, store.Draft {})?
+    let fresh = link.finish(101, store.Cart.new())?
+    assert fresh.connection == 2 && fresh.response.status == 201
+}
