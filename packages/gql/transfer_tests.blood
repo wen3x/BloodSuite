@@ -1,0 +1,53 @@
+namespace gql
+
+priv fn json_record(text: str) -> wire.Body {
+    wire.Body { mime: "application/json", content: .Some(text.clone()) }
+}
+
+test "select the recorded operation and preserve raw variables without extensions or unrelated queries" {
+    let source = r#"{
+        "operationName": "Find",
+        "query": "query First { secret } query Find($id: ID!){ note(id: $id) { ...T } } fragment T on Note { title }",
+        "extensions": {"trace": "private"},
+        "variables": {
+            "id": 1234567890123456789012
+        }
+    }"#
+    let body = wire.Body { mime: "application/json; charset=utf-8", encoding: "base64", content: .Some(wire.encode(.Base64, source)) }
+    let record = recorded(body)?
+    assert record.document.operations.len() == 1 && record.document.operations[0].name == "Find"
+    assert record.document.fragment_count() == 1 && record.variables == r#"{"id":1234567890123456789012}"#
+    let s = Session.empty()
+    s.attach("notes", notes_schema()?)
+    s.adopt("History", move record)
+    assert s.changed() == 0 && s.result is .Some(checked) && checked.ok() && !checked.partial
+    assert s.edit("{}") && s.changed() == 1
+    s.attach("", Schema.empty())
+    assert s.variables == "{}"
+    s.reset()
+    assert s.variables == r#"{"id":1234567890123456789012}"#
+    let .Some(out) = s.payload() else { assert false; return }
+    assert !out.contains("private") && !out.contains("First") && !out.contains("secret")
+    assert out.contains("1234567890123456789012") && out.contains("fragment T")
+}
+
+test "recorded GraphQL variables stay absent if the client omitted them" {
+    let body = wire.Body { mime: "Application/GraphQL; charset=UTF-8", content: .Some("query A($$x: ID!) { note(id:$$x){id} }") }
+    let s = Session.empty()
+    s.adopt("RAW", recorded(body)?)
+    assert s.variables == "{}" && s.payload() is .None
+    assert s.result is .Some(r) && r.problem == "Variables/x is required"
+    let no_vars = recorded(json_record(r#"{"query":"{ user }","operationName":null,"variables":null}"#))?
+    assert no_vars.variables == "{}"
+}
+
+test "reject batches, ambiguous operations, duplicate control keys and invalid recordings" {
+    for input in [
+        r#"[{"query":"{ me }"}]"#, "{}", r#"{"query":7}"#, r#"{"query":"not a query"}"#,
+        r#"{"query":"{ id }","query":"{ name }"}"#, r#"{"query":"{ id }","variables":[]}"#,
+        r#"{"query":"{ id }","operationName":"other"}"#, r#"{"query":"{ id }","operationName":""}"#,
+        r#"{"query":"query A { a } query B { b }"}"#, r#"{"query":"{ id }"}{}"#
+    ] { assert (try recorded(json_record(input))) is .Err(_) }
+    assert (try recorded(wire.Body {})) is .Err(.Body)
+    assert (try recorded(json_record(std.text.repeat(" ", MAX_CAPTURE + 1)))) is .Err(.Body)
+}

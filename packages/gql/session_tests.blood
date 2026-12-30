@@ -1,0 +1,66 @@
+namespace gql
+
+priv fn example_session() -> Session fails { Error } {
+    let d = parse(r#"query Read($id: ID!) { note(id: $id) { id } }
+        mutation Add($input: NewNote!) { add(input: $input) { title } }"#)?
+    let s = Session.empty()
+    s.open("queries.graphql", move d)
+    move s
+}
+
+test "loading a schema refreshes untouched templates and retains edited GraphQL variables" {
+    let s = example_session()?
+    assert s.selected == .Some(0) && s.variables == r#"{"id":"42"}"# && s.operation.partial
+    assert s.edit(r#"{"id":1234567890123456789012}"#)
+    s.check()
+    assert s.result is .Some(r) && r.partial && s.changed() == 1
+    s.select(1)
+    assert s.variables == r#"{"input":null}"#
+    s.attach("types.graphql", notes_schema()?)
+    assert s.variables == r#"{"input":{"title":"Example","labels":[]}}"# && !s.operation.partial
+    s.filter("Read")
+    assert s.selected == .Some(0) && s.cursor == 0 && s.ids.len() == 1
+    assert s.variables == r#"{"id":1234567890123456789012}"# && s.result is .None
+    assert s.payload() is .Some(text) && text.contains("1234567890123456789012") && !text.contains("mutation")
+    s.filter("absent")
+    assert s.ids.len() == 0 && s.changed() == 1
+    s.filter("MUTATION")
+    assert s.selected == .Some(1) && s.payload() is .Some(_)
+    assert s.edit("{}") && s.result is .None && s.payload() is .None
+    assert s.result is .Some(invalid) && invalid.problem == "Variables/input is required"
+    s.reset()
+    assert s.changed() == 1 && s.payload() is .Some(_)
+    s.filter("")
+    s.select(0)
+    s.reset()
+    assert s.changed() == 0 && s.variables == r#"{"id":"42"}"#
+}
+
+test "a replacement GraphQL document keeps its schema and clears previous drafts" {
+    let s = example_session()?
+    s.attach("notes", notes_schema()?)
+    assert s.edit("{}") && !s.edit(std.text.repeat("x", MAX_PAYLOAD + 1))
+    s.open("replacement", parse("{ bad }")?)
+    assert s.schema_name == "notes" && s.changed() == 0 && s.source == "{ bad }"
+    assert !s.operation.ok() && s.payload() is .None
+    s.attach("", Schema.empty())
+    assert s.operation.partial && s.payload() is .Some(_)
+}
+
+test "new edits stop at the draft limit while older operations remain editable" {
+    let raw = ""
+    for i in 0..MAX_DRAFTS + 1 { raw.push("query Q$i { value } ") }
+    let s = Session.empty()
+    s.open("many.gql", parse(raw)?)
+    for i in 0..MAX_DRAFTS {
+        s.select(i)
+        assert s.edit("{\"item\":$i}")
+    }
+    s.select(MAX_DRAFTS)
+    assert !s.edit("bad") && s.variables == "{}"
+    s.select(0)
+    assert s.edit("changed")
+    s.reset()
+    s.select(MAX_DRAFTS)
+    assert s.edit("{} ") && s.changed() == MAX_DRAFTS
+}

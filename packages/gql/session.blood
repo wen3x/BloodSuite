@@ -1,0 +1,157 @@
+/// Documents and SDL are replaceable independently. Only changed variables
+/// occupy a draft slot. A schema change refreshes untouched examples.
+namespace gql
+
+pub const MAX_DRAFTS: u64 = 32
+
+struct Draft {
+    id: u64
+    data: str
+}
+
+pub struct Session {
+    document: Option<Document> = .None
+    schema: Schema = Schema {}
+    name: str = ""
+    schema_name: str = ""
+    query: str = ""
+    ids: Vec<u64> = []
+    cursor: u64 = 0
+    selected: Option<u64> = .None
+    source: str = ""
+    variables: str = ""
+    preview: str = ""
+    operation: Check = Check {}
+    result: Option<Check> = .None
+    problem: str = ""
+    priv captured: Option<str> = .None
+    priv initial: str = ""
+    priv edits: Vec<Draft> = []
+}
+
+pub fn Session.empty() -> Session { Session {} }
+pub fn Session.changed(s: Session) -> u64 { s.edits.len() }
+
+priv fn Session.saved(s: Session, id: u64) -> Option<u64> {
+    for i in 0..s.edits.len() { if s.edits[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Session.modified(s: Session, id: u64) -> bool { s.saved(id) is .Some(_) }
+
+pub fn Session.open(mut s: Session, move name: str, move document: Document) {
+    s.name = move name
+    s.document = .Some(move document)
+    s.captured = .None
+    s.edits = []
+    s.selected = .None
+    s.filter("")
+}
+
+pub fn Session.attach(mut s: Session, move name: str, move schema: Schema) {
+    s.schema_name = move name
+    s.schema = move schema
+    s.refresh()
+}
+
+fn Session.refresh(mut s: Session) {
+    s.problem = ""
+    s.result = .None
+    let .Some(d) = s.document else { return }
+    let .Some(id) = s.selected else { return }
+    s.operation = s.schema.check_operation(d, id)
+    s.source = d.query(id)
+    s.initial = match s.captured {
+        .Some(raw) => raw.clone()
+        .None => s.schema.example(d.operations[id])
+    }
+    s.variables = match s.saved(id) {
+        .Some(ix) => s.edits[ix].data.clone()
+        .None => s.initial.clone()
+    }
+    s.preview = ""
+}
+
+pub fn Session.select(mut s: Session, pos: u64) {
+    if pos >= s.ids.len() { return }
+    let id = s.ids[pos]
+    s.cursor = pos
+    if s.selected == .Some(id) { return }
+    s.selected = .Some(id)
+    s.refresh()
+}
+
+pub fn Session.filter(mut s: Session, move query: str) {
+    if query.len > 256 { return }
+    let .Some(d) = s.document else { return }
+    let term = std.text.lower(query.trim())
+    let ids: Vec<u64> = []
+    let current = 0u64
+    for i in 0..d.operations.len() {
+        let op = d.operations[i]
+        if term == "" || op.kind.label().contains(term) || std.text.lower(op.title()).contains(term) {
+            if s.selected == .Some(i) { current = ids.len() }
+            ids.push(i)
+        }
+    }
+    s.ids = move ids
+    s.query = move query
+    if s.ids.len() > 0 { s.select(current) }
+}
+
+pub fn Session.edit(mut s: Session, move data: str) -> bool {
+    let .Some(id) = s.selected else { return false }
+    if data.len > MAX_PAYLOAD {
+        s.problem = "Variables exceed 64 KiB."
+        return false
+    }
+    if data.contains("\r") || data.contains("\n") {
+        s.problem = "Use Paste for formatted JSON."
+        return false
+    }
+    let saved = s.saved(id)
+    if saved is .None && s.edits.len() >= MAX_DRAFTS && data != s.initial {
+        s.problem = "Reset one of the $MAX_DRAFTS edited operations before changing another."
+        return false
+    }
+    if saved is .Some(ix) {
+        if data == s.initial {
+            if (try s.edits.remove(ix)) is .Err(_) { return false }
+        }
+        else { s.edits[ix].data = data.clone() }
+    } else if data != s.initial { s.edits.push(Draft { id, data: data.clone() }) }
+    s.variables = move data
+    s.problem = ""
+    s.result = .None
+    s.preview = ""
+    true
+}
+
+pub fn Session.reset(mut s: Session) {
+    let data = s.initial.clone()
+    let _ = s.edit(move data)
+}
+
+pub fn Session.check(mut s: Session) {
+    let .Some(d) = s.document else { return }
+    let .Some(id) = s.selected else { return }
+    let check = s.schema.check_variables(d.operations[id], s.variables)
+    s.problem = ""
+    s.preview = ""
+    if check.ok() {
+        if (try std.json.format_pretty(s.variables)) is .Ok(pretty) && pretty.len <= 32_768 {
+            s.preview = move pretty
+        } else { s.preview = s.variables.clone() }
+    }
+    s.result = .Some(move check)
+}
+
+pub fn Session.payload(mut s: Session) -> Option<str> {
+    s.check()
+    if !s.operation.ok() || !(s.result is .Some(r) && r.ok()) { return .None }
+    let .Some(d) = s.document else { return .None }
+    let .Some(id) = s.selected else { return .None }
+    let out = d.envelope(id, s.variables)
+    if out is .None { s.problem = "Use a query up to 256 KiB and a valid JSON variables object." }
+    move out
+}

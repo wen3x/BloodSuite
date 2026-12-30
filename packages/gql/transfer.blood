@@ -1,0 +1,91 @@
+/// Accept a single recorded POST body. Traffic metadata, extensions, batch
+/// members and unselected operations never become part of a draft.
+namespace gql
+
+priv const MAX_CAPTURE: u64 = 512 * 1024
+
+@derive(Copy, Eq, Show)
+pub enum ImportIssue { Body, Envelope, Document, Operation, Variables }
+
+pub fn ImportIssue.message(issue: ImportIssue) -> str {
+    match issue {
+        .Body => "Choose a captured UTF-8 GraphQL body up to 512 KiB."
+        .Envelope => "Expected one JSON object with a GraphQL query."
+        .Document => "The recorded query is invalid or exceeds the supported limits."
+        .Operation => "Select one operation with a valid operationName."
+        .Variables => "Expected a JSON variables object up to 64 KiB."
+    }
+}
+
+pub struct Recorded {
+    document: Document
+    variables: str
+}
+
+priv struct Envelope {
+    query: str = ""
+    operation: Option<str> = .None
+    variables: str = "{}"
+}
+
+priv fn read_envelope(text: str) -> Envelope fails { std.json.Bad, ImportIssue } {
+    let value = Envelope {}
+    let seen = std.Set.new<str>()
+    let p = std.json.Pull.with_surrogates(text, .Reject)
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let name = std.json.key_str(raw)?
+        if !seen.insert_str_view(name) { fail ImportIssue.Envelope }
+        if name == "query" { value.query = p.read_str()? }
+        else if name == "operationName" && p.peek_kind()? != .Null {
+            value.operation = .Some(p.read_str()?)
+        } else if name == "variables" && p.peek_kind()? != .Null {
+            if p.peek_kind()? != .Object { fail ImportIssue.Variables }
+            let n = p.read_raw()?.len
+            let end = p.offset()
+            let .Some(data) = wire.compact_json(text[end - n..end]) else { fail ImportIssue.Variables }
+            value.variables = move data
+        } else { p.skip_value()? }
+    }
+    if !p.at_end() || value.query == "" { fail ImportIssue.Envelope }
+    move value
+}
+
+pub fn recorded(body: wire.Body) -> Recorded fails { ImportIssue } {
+    let .Some(raw) = body.content else { fail .Body }
+    let text = ""
+    if body.encoding == "base64" && raw.len <= 700_000 {
+        let .Ok(decoded) = try wire.decode(.Base64, raw) else { fail .Body }
+        text = move decoded
+    } else if body.encoding == "" && raw.len <= MAX_CAPTURE { text = raw.clone() }
+    else { fail .Body }
+    if text.len > MAX_CAPTURE { fail .Body }
+    let end = std.text.find(body.mime, ";") ?? body.mime.len
+    let value = if std.text.lower(body.mime[..end].trim()) == "application/graphql" {
+        Envelope { query: move text }
+    } else {
+        try { read_envelope(text)? } catch {
+            std.json.Bad { .. } => fail .Envelope
+            _ => ?
+        }
+    }
+    let .Ok(d) = try parse(value.query) else { fail .Document }
+    let id = 0u64
+    if value.operation is .Some(selected) {
+        if selected == "" { fail .Operation }
+        let match_id = for i in 0..d.operations.len() {
+            if d.operations[i].name == selected { break i }
+        } else { d.operations.len() }
+        if match_id == d.operations.len() { fail .Operation }
+        id = match_id
+    } else if d.operations.len() != 1 { fail .Operation }
+    let .Ok(doc) = try parse(d.query(id)) else { fail .Document }
+    Recorded { document: move doc, variables: move value.variables }
+}
+
+pub fn Session.adopt(mut s: Session, move name: str, move record: Recorded) {
+    s.open(move name, move record.document)
+    s.captured = .Some(move record.variables)
+    s.refresh()
+    s.check()
+}
