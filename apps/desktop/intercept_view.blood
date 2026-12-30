@@ -172,7 +172,7 @@ fn intercept(s: State, mut v: ui.View<Msg>, p: Palette) {
                 if b.sending { code_block(mut v, "released", b.draft_text(b.edit), p) }
                 else if paused { code_block(mut v, "before", b.draft_text(b.pending), p) }
                 else if b.last != "" {
-                    label(mut v, "summary", history.clip(b.summary, 44), p.green, 13.0, ui.FACE_MONO)
+                    label(mut v, "summary", history.clip(b.summary, 44), status_color(b.status, p), 13.0, ui.FACE_MONO)
                     code_block(mut v, "after", b.last, p)
                 } else {
                     label(mut v, "hint", "Forward a request to see the response.", p.dim, 13.0, ui.FACE_REGULAR)

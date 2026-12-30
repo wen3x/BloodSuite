@@ -20,7 +20,13 @@ pub struct Request {
     body: Body = Body {}
 }
 
+/// An API may itself return 499, 502 or 504. Do not infer the source of a
+/// response from its status when comparing it with a development contract.
+@derive(Copy, Eq)
+pub enum ResponseSource { Recorded, Cancelled, ProxyError }
+
 pub struct Response {
+    source: ResponseSource = .Recorded
     status: u64
     reason: str = ""
     protocol: str = ""

@@ -82,3 +82,27 @@ test "the Store profile cannot release a draft to the local HTTP client" {
     assert b.await_reply(id, 50_000_000).forward is .None
     b.shutdown()
 }
+
+test "the API's own error status and media type remain distinct from local failures" {
+    let scope = endpoint()?
+    let draft = store.Draft { method: "POST", target: "/notes", body: "{}" }
+    provide { http.Client.Stub(.empty()) } {
+        let headers = http.ClientHeaders.new()
+        headers.set("Content-Type", "Application/Problem+JSON; charset=utf-8")?
+        let data = std.bytes.of_str(r#"{"type":"offline"}"#)
+        let route = http.StubRoute.ok(.Post, .Exact { path: "/notes" }, 502, move headers, move data)
+        http.ClientStubCtrl.add_route(route)
+        let answer = relay(scope, draft)
+        assert answer.status == 502 && answer.source == .Recorded
+        assert answer.body.mime == "application/problem+json" && answer.headers[0].value == answer.body.mime
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/notes", 200, "bad body")
+        let generated = relay(scope, draft)
+        assert generated.status == 502 && generated.source == .ProxyError
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_json(.Post, "/notes", 499, true)
+        let from_api = relay(scope, draft)
+        assert from_api.source == .Recorded && from_api.status == 499
+        assert store.cancelled().source == .Cancelled
+    }
+}

@@ -104,7 +104,7 @@ pub fn reply(status: u64, move text: str) -> wire.Response {
         405 => "Method Not Allowed"
         409 => "Conflict"
         422 => "Unprocessable Content"
-        499 => "Cancelled"
+        502 => "Bad Gateway"
         503 => "Service Unavailable"
         504 => "Gateway Timeout"
         _ => ""
@@ -117,6 +117,13 @@ pub fn reply(status: u64, move text: str) -> wire.Response {
         ]
         body: wire.Body { mime: "application/json", content: .Some(move text) }
     }
+}
+
+pub fn cancelled() -> wire.Response {
+    let result = reply(499, r#"{"error":"Cancelled in BloodSuite"}"#)
+    result.source = .Cancelled
+    result.reason = "Cancelled"
+    move result
 }
 
 priv fn unavailable() -> wire.Response { reply(404, r#"{"error":"Unknown product or route"}"#) }

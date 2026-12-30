@@ -2,13 +2,19 @@
 /// loopback endpoint. No redirects, retries, cookies or client header copying.
 namespace lab
 
+priv fn gateway(code: u64, move message: str) -> wire.Response {
+    let result = store.reply(code, move message)
+    result.source = .ProxyError
+    move result
+}
+
 priv fn invalid_reply() -> wire.Response {
-    store.reply(502, r#"{"error":"Expected a bounded JSON reply from the local API"}"#)
+    gateway(502, r#"{"error":"Expected a bounded JSON reply from the local API"}"#)
 }
 
 fn relay(scope: proxy.Scope, draft: store.Draft) -> wire.Response needs { http.Client } {
     let .Ok(request) = try scope.request(draft.method, draft.target, draft.body) else {
-        return store.reply(400, r#"{"error":"Request outside the local endpoint"}"#)
+        return gateway(400, r#"{"error":"Request outside the local endpoint"}"#)
     }
     let method: http.Method = match request.method {
         "GET" => .Get
@@ -16,7 +22,7 @@ fn relay(scope: proxy.Scope, draft: store.Draft) -> wire.Response needs { http.C
         "PATCH" => .Patch
         "PUT" => .Put
         "DELETE" => .Delete
-        _ => return store.reply(405, r#"{"error":"Unsupported method"}"#)
+        _ => return gateway(405, r#"{"error":"Unsupported method"}"#)
     }
     let timeout = http.ClientTimeout { connect_ms: 750, headers_ms: 2500, idle_ms: 1250, total_ms: 4000 }
     let base = http.ClientRequest.new(method, request.url)
@@ -27,24 +33,30 @@ fn relay(scope: proxy.Scope, draft: store.Draft) -> wire.Response needs { http.C
     let answer = try http.Client.execute(call)
     match move answer {
         .Err(.Request { kind: .Timeout { .. }, .. }) =>
-            store.reply(504, r#"{"error":"Local API timed out. Delivery is uncertain."}"#)
-        .Err(_) => store.reply(502, r#"{"error":"Local API exchange failed. Check the server before resending."}"#)
+            gateway(504, r#"{"error":"Local API timed out. Delivery is uncertain."}"#)
+        .Err(_) => gateway(502, r#"{"error":"Local API exchange failed. Check the server before resending."}"#)
         .Ok(response) => {
             if response.status < 200 || response.status > 599 { return invalid_reply() }
             if response.status >= 300 && response.status < 400 {
-                return store.reply(502, r#"{"error":"The local API returned a redirect. No redirect was followed."}"#)
+                return gateway(502, r#"{"error":"The local API returned a redirect. No redirect was followed."}"#)
             }
             if response.bytes().len > proxy.MAX_RESPONSE { return invalid_reply() }
             let .Ok(text) = try response.text() else { return invalid_reply() }
-            if text != "" {
-                if response.header("Content-Type") is .Some(mime) {
-                    let end = std.text.find(mime, ";") ?? mime.len
-                    let kind = std.text.lower(mime[..end].trim())
-                    if kind != "application/json" && !kind.ends_with("+json") { return invalid_reply() }
-                }
-                if (try std.json.decode_value_bytes(text, 32)) is .Err(_) { return invalid_reply() }
+            let media = ""
+            if response.header("Content-Type") is .Some(mime) {
+                media = openapi.media_type(mime)
+                if text != "" && media != "application/json" && !media.ends_with("+json") { return invalid_reply() }
             }
-            store.reply(response.status.to_u64(), move text)
+            if text != "" && (try std.json.decode_value_bytes(text, 32)) is .Err(_) { return invalid_reply() }
+            // Capture the normalized API media type separately from the
+            // application/json envelope used by the local browser console.
+            let fields: Vec<wire.Header> = []
+            if media != "" { fields.push(wire.Header { name: "Content-Type", value: media.clone() }) }
+            fields.push(wire.Header { name: "Content-Length", value: "${text.len}" })
+            wire.Response {
+                status: response.status.to_u64(), protocol: "HTTP/1.1", headers: move fields
+                body: wire.Body { mime: move media, content: .Some(move text) }
+            }
         }
     }
 }

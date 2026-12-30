@@ -1,6 +1,6 @@
 namespace desktop
 
-priv fn status_color(code: u64, p: Palette) -> ui.Color {
+fn status_color(code: u64, p: Palette) -> ui.Color {
     match code / 100 { 1 | 3 => p.blue, 2 => p.green, 4 => p.amber, _ => p.accent }
 }
 
@@ -136,6 +136,14 @@ priv fn inspector(mut v: ui.View<Msg>, p: Palette, a: Archive, side: history.Sid
             button(mut v, "copy", "Copy", p, .Normal, .Copy(side))
         }
         rule(mut v, "divider", p)
+        if !request && a.selected is .Some(id) && a.rows[id].record.response.source != .Recorded {
+            let why = if a.rows[id].record.response.source == .Cancelled {
+                "Cancelled in BloodSuite before delivery."
+            } else { "Proxy error. Check delivery before retrying." }
+            v.row("source", ui.Box { pad: ui.Insets.xy(12.0, 7.0) }) { mut v =>
+                label(mut v, "text", why, p.amber, 12.0, ui.FACE_MEDIUM)
+            }
+        }
         if request && a.selected is .Some(id) && a.rows[id].original != "" {
             v.row("edited", ui.Box { align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                 let before = mode == .Original

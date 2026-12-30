@@ -101,3 +101,13 @@ test "setup without a schema fits the compact desktop and shows method path and 
     assert path.w > 440.0 && open.x + open.w < 720.0
     assert path.y + path.h < port.y && port.y + port.h < start.y && start.y + start.h < 530.0
 }
+
+test "the session identifies a local cancellation separately from the same API status" {
+    let b = BrowserLab {}
+    b.describe_response("POST", "/test", store.cancelled())
+    assert b.status == 499 && b.summary.contains("Cancelled")
+    b.describe_response("POST", "/test", wire.Response { status: 499 })
+    assert b.status == 499 && !b.summary.contains("Cancelled")
+    b.describe_response("POST", "/test", wire.Response { status: 502, source: .ProxyError })
+    assert b.status == 502 && b.summary.contains("Proxy error")
+}

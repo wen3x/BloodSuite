@@ -47,7 +47,7 @@ fn BrowserLab.draft_text(client: BrowserLab, draft: store.Draft) -> str {
 
 fn State.decide_local(mut s: State, channel: lab.Bridge, drop: bool, now: u64) {
     if drop {
-        let response = store.reply(499, r#"{"error":"Cancelled in BloodSuite"}"#)
+        let response = store.cancelled()
         if channel.respond(s.browser.ticket, response) {
             s.browser.edit = s.browser.pending.clone()
             s.finish_local(move response, now)
@@ -76,7 +76,7 @@ fn State.finish_local(mut s: State, move response: wire.Response, now: u64) {
     }
     let original = if draft != s.browser.pending { s.browser.draft_text(s.browser.pending) } else { "" }
     s.browser.handled += 1
-    s.browser.summary = "${draft.method} ${endpoint.path}    ·    ${response.status}"
+    s.browser.describe_response(draft.method, endpoint.path, response)
     s.browser.last = "Empty response"
     if response.body.content is .Some(text) && text != "" {
         s.browser.last = std.json.format_pretty(text) ?? text.clone()
