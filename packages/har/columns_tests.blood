@@ -1,0 +1,25 @@
+namespace har
+
+test "project optional HAR columns in any order and keep the first duplicate even when null" {
+    let source = r#"{"log":{"entries":[{
+        "_webSocketMessages":null,"_webSocketMessages":[1,2],"timings":null,"timings":{"dns":7},
+        "connection":null,"connection":"later","startedDateTime":null,"startedDateTime":"later",
+        "time":null,"time":10,"_streamId":null,"_streamId":8,
+        "response":{"status":200},"response":{"status":500},
+        "requ\u0065st":{"method":"GET","url":"https://localhost/a"},"request":false
+    }]}}"#
+    let rows = parse(source)?
+    let entry = rows[0]
+    assert entry.request.method == "GET" && entry.response.status == 200
+    assert entry.connection == "" && entry.stream_id is .None && entry.duration_ms == -1.0 && entry.started == ""
+    assert entry.timings.dns == -1.0 && entry.events.kind == .Plain
+}
+
+test "wrong column types keep source positions in import errors" {
+    let header = r#"{"log":{"entries":[{"request":{"url":"/first","method":"GET"},"response":{"status":200}},"#
+    let prefix = r#"{"request":{"url":"/second","method":"GET"},"response":{"status":200},"#
+    for fragment in [r#""time":"later""#, r#""timings":false"#, r#""startedDateTime":10"#] {
+        let doc = "$header$prefix$fragment}]}}"
+        assert (try parse(doc)) is .Err(.InvalidEntry(2))
+    }
+}

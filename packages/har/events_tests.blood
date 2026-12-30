@@ -47,7 +47,7 @@ test "unavailable streams remain distinct from recorded empty conversations" {
 }
 
 test "retention budgets span multiple archive entries" {
-    let input = std.json.Cursor.new(r#"{"_webSocketMessages":[{"data":"ok"}]}"#)
+    let input = Option.Some(std.json.Cursor.new(r#"[{"data":"ok"}]"#))
     let req = wire.Request { method: "GET", url: "wss://localhost" }
     let res = wire.Response { status: 101 }
     let budget = Budget { messages: 1 }

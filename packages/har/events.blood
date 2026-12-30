@@ -64,9 +64,9 @@ priv fn socket_log(items: std.json.Cursor) -> events.Capture fails { std.json.Ba
     events.Log.freeze(move log)
 }
 
-fn read_events(entry: std.json.Cursor, req: wire.Request, res: wire.Response, mut budget: Budget)
+fn read_events(frames: Option<std.json.Cursor>, req: wire.Request, res: wire.Response, mut budget: Budget)
     -> events.Capture fails { std.json.Bad, ImportError } {
-    let captured = if entry.opt_field("_webSocketMessages")? is .Some(items) {
+    let captured = if frames is .Some(items) && items.kind()? != .Null {
         socket_log(items)?
     } else if event_response(res) {
         sse_log(res.body)

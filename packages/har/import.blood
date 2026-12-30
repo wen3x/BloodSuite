@@ -40,8 +40,33 @@ priv fn body(obj: std.json.Cursor, key: str) -> wire.Body fails { std.json.Bad }
     }
 }
 
-priv fn timings(entry: std.json.Cursor) -> wire.Timings fails { std.json.Bad } {
-    let .Some(t) = entry.opt_field("timings")? else { return wire.Timings {} }
+// HAR bodies and WebSocket extensions may dominate an entry. Locate these
+// columns together so looking up an absent optional field never rescans a
+// large sibling. Match Cursor.field's first-key-wins behaviour, including null.
+struct Columns {
+    request: Option<std.json.Cursor> = .None
+    response: Option<std.json.Cursor> = .None
+    time: Option<std.json.Cursor> = .None
+    started: Option<std.json.Cursor> = .None
+    timing: Option<std.json.Cursor> = .None
+    connection: Option<std.json.Cursor> = .None
+    stream: Option<std.json.Cursor> = .None
+    frames: Option<std.json.Cursor> = .None
+}
+
+priv fn duration(value: Option<std.json.Cursor>) -> f64 fails { std.json.Bad } {
+    if value is .Some(v) && v.kind()? != .Null { return v.as_f64()? }
+    -1.0
+}
+
+priv fn timestamp(value: Option<std.json.Cursor>) -> str fails { std.json.Bad } {
+    if value is .Some(v) && v.kind()? != .Null { return v.as_str()? }
+    ""
+}
+
+priv fn timings(item: Option<std.json.Cursor>) -> wire.Timings fails { std.json.Bad } {
+    let .Some(t) = item else { return wire.Timings {} }
+    if t.kind()? == .Null { return wire.Timings {} }
     wire.Timings {
         blocked: t.f64_or("blocked", -1.0)?
         dns: t.f64_or("dns", -1.0)?
@@ -55,23 +80,35 @@ priv fn timings(entry: std.json.Cursor) -> wire.Timings fails { std.json.Bad } {
 
 // Some exporters use a numeric connection identifier. Unknown extension
 // formats should not prevent inspection of an otherwise readable log.
-priv fn connection(entry: std.json.Cursor) -> str fails { std.json.Bad } {
-    let .Some(value) = entry.opt_field("connection")? else { return "" }
+priv fn connection(item: Option<std.json.Cursor>) -> str fails { std.json.Bad } {
+    let .Some(value) = item else { return "" }
     if value.kind()? == .Str { return value.as_str()? }
     if (try value.as_u64()) is .Ok(id) { return "$id" }
     ""
 }
 
-priv fn stream_id(entry: std.json.Cursor) -> Option<u64> fails { std.json.Bad } {
-    if entry.opt_field("_streamId")? is .Some(raw) && (try raw.as_u64()) is .Ok(id) {
+priv fn stream_id(item: Option<std.json.Cursor>) -> Option<u64> {
+    if item is .Some(raw) && (try raw.as_u64()) is .Ok(id) {
         return .Some(id)
     }
     .None
 }
 
-priv fn exchange(entry: std.json.Cursor, mut remaining: u64, mut budget: Budget) -> wire.Exchange fails { std.json.Bad, ImportError } {
-    let req = entry.field("request")?
-    let res = entry.field("response")?
+priv fn exchange(entry: std.json.Cursor, index: u64, mut remaining: u64, mut budget: Budget) -> wire.Exchange fails { std.json.Bad, ImportError } {
+    let fields = entry
+    let c = Columns {}
+    while fields.next_field()? is .Some(f) {
+        if f.key_eq("request") && c.request is .None { c.request = .Some(f.value) }
+        else if f.key_eq("response") && c.response is .None { c.response = .Some(f.value) }
+        else if f.key_eq("time") && c.time is .None { c.time = .Some(f.value) }
+        else if f.key_eq("startedDateTime") && c.started is .None { c.started = .Some(f.value) }
+        else if f.key_eq("timings") && c.timing is .None { c.timing = .Some(f.value) }
+        else if f.key_eq("connection") && c.connection is .None { c.connection = .Some(f.value) }
+        else if f.key_eq("_streamId") && c.stream is .None { c.stream = .Some(f.value) }
+        else if f.key_eq("_webSocketMessages") && c.frames is .None { c.frames = .Some(f.value) }
+    }
+    let .Some(req) = c.request else { fail ImportError.InvalidEntry(index) }
+    let .Some(res) = c.response else { fail ImportError.InvalidEntry(index) }
     let request = wire.Request {
         method: req.field("method")?.as_str()?
         url: req.field("url")?.as_str()?
@@ -86,16 +123,16 @@ priv fn exchange(entry: std.json.Cursor, mut remaining: u64, mut budget: Budget)
         headers: headers(res, mut remaining)?
         body: body(res, "content")?
     }
-    let capture = read_events(entry, request, response, mut budget)?
+    let capture = read_events(c.frames, request, response, mut budget)?
     wire.Exchange {
         events: move capture
         request: move request
         response: move response
-        duration_ms: entry.f64_or("time", -1.0)?
-        started: entry.str_or("startedDateTime", "")?
-        timings: timings(entry)?
-        connection: connection(entry)?
-        stream_id: stream_id(entry)?
+        duration_ms: duration(c.time)?
+        started: timestamp(c.started)?
+        timings: timings(c.timing)?
+        connection: connection(c.connection)?
+        stream_id: stream_id(c.stream)
     }
 }
 
@@ -117,7 +154,7 @@ pub fn visit(bytes: [u8], emit: |move wire.Exchange| -> bool) fails { ImportErro
         while items.next_elem()? is .Some(item) {
             if count == MAX_ENTRIES { fail ImportError.TooManyEntries }
             let record = try {
-                exchange(item, mut remaining, mut budget)?
+                exchange(item, count + 1, mut remaining, mut budget)?
             } catch {
                 std.json.Bad { .. } => fail ImportError.InvalidEntry(count + 1)
                 _ => ?
