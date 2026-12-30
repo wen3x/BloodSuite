@@ -1,0 +1,30 @@
+# Open notes-schema.graphql alongside this document for field and input checks.
+query FindNote($id: ID!, $includeLabels: Boolean! = true) {
+  note(id: $id) {
+    ...NoteTitle
+    labels @include(if: $includeLabels)
+  }
+}
+
+query ListNotes($filter: NoteFilter, $limit: Int = 10) {
+  results: notes(filter: $filter, limit: $limit) {
+    ...NoteTitle
+    pinned
+  }
+}
+
+mutation CreateNote($input: NewNote!) {
+  createNote(input: $input) {
+    ...NoteTitle
+    pinned
+  }
+}
+
+subscription NoteChanges($id: ID!) {
+  noteChanged(id: $id) { ...NoteTitle }
+}
+
+fragment NoteTitle on Note {
+  id
+  title
+}

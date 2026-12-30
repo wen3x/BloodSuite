@@ -1,0 +1,67 @@
+namespace gql
+
+test "select one GraphQL operation and include only reachable fragments once" {
+    let source = r#"
+        # outside operation
+        query Read($ids: [ ID! ]!, $light: Boolean! = false) @log {
+            results: notes(ids: $ids, flags: {recent: true tags: [work, "two words"]}) {
+              ...Card
+              ... on Note { ...ID }
+              ... @skip(if: $light) { title }
+            }
+        }
+        mutation Add { save(title: "secret") { ...ID } }
+        fragment Card on Note { ...ID title @include(if:$light) }
+        fragment ID on Note { id }
+        fragment Unused on Note { secret }
+        subscription Changes { changed { ...ID } }
+    "#
+    let d = parse(source)?
+    assert d.operations.len() == 3 && d.fragment_count() == 3
+    let read = d.operations[0]
+    assert read.kind == .Query && read.title() == "Read" && read.fragment_count() == 2
+    assert read.variables[0].type_ref == "[ID!]!" && read.variables[0].required()
+    assert !read.variables[1].required() && read.variables[1].default_value == "false"
+    let fields = read.body.fields
+    assert fields[0].alias == "results" && fields[0].name == "notes" && fields[0].end == fields.len()
+    assert fields[0].args[1].raw == r#"{recent: true tags: [work, "two words"]}"#
+    let one = d.query(0)
+    assert !one.contains("outside") && !one.contains("secret") && !one.contains("mutation")
+    assert parse(one)?.fragment_count() == 2
+    assert d.operations[1].kind == .Mutation && d.operations[2].kind == .Subscription
+    assert d.query(2) == "subscription Changes { changed { ...ID } }\n\nfragment ID on Note { id }"
+    assert d.query(3) == ""
+}
+
+test "anonymous abbreviations and named operations remain distinct" {
+    let d = parse("#hello\n{ me { name } } # end")?
+    assert d.operations[0].name == "" && d.operations[0].title() == "Anonymous"
+    assert d.query(0) == "{ me { name } }"
+    assert (try parse("query { a } query Second { b }")) is .Err(.Anonymous)
+    assert (try parse("query A { a } mutation A { b }")) is .Err(.Duplicate { .. })
+    assert (try parse("fragment A on Note { a }")) is .Err(.Empty)
+    assert (try parse("type Query { a: Int }")) is .Err(.Unsupported)
+}
+
+test "malformed arguments, nested values, directives and operation tails cannot be partially accepted" {
+    for source in [
+        "{}", "query A", "{ me() }", "{ me(a:) }", "{ a : }", "{ me(b:1 b:2) }",
+        "query A() { f }", "query A($$x: ID,$$x: Int) { a }", "query A($$x: [Int!!]){a}",
+        "query A($$x:Int! = null) {a}", "query A($$x:Int = $$y){a}", "{ a(x:[1 }",
+        "{ a(x: {id: 5 id: 8}) }", "{ a @ }", "{ me { x }", "{ me } !", "{ ... on T }",
+        "{ ... }", "{ me { ... } }", "query Q { a } fragment on on T { a }"
+    ] { assert (try parse(source)) is .Err(_) }
+    let deep = std.text.repeat("{ a ", 49)
+    let end = std.text.repeat("}", 49)
+    assert (try parse("$deep$end")) is .Err(.Limit)
+}
+
+test "fragment dependency checks include directives and variables reached through a spread" {
+    assert (try parse("{ ...Missing }")) is .Err(.Fragment)
+    assert (try parse("{ a } fragment A on T { ...B } fragment B on T { ...A }")) is .Err(.Fragment)
+    assert (try parse("{ ...A } fragment A on T { ...A }")) is .Err(.Fragment)
+    assert (try parse("{ a @include(if: $$x) }")) is .Err(.Variable)
+    assert (try parse("query A($$id: ID) { ...F } query B { ...F } fragment F on T { a(id: $$id) }")) is .Err(.Variable)
+    let d = parse("query A($$id: ID!) { ...F ...F } fragment F on T { a(id: $$id) }")?
+    assert d.operations[0].fragment_count() == 1
+}

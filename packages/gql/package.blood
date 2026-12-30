@@ -1,0 +1,5 @@
+Package {
+    name: "gql"
+    caps: []
+    deps: [Dep { name: "wire", caps: [] }]
+}

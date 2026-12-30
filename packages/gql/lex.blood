@@ -1,0 +1,186 @@
+/// Bounded lexer for executable GraphQL and schema documents. Byte ranges
+/// refer to UTF-8 input. No imports, endpoint resolution or introspection.
+namespace gql
+
+pub const MAX_DOCUMENT: u64 = 2 * 1024 * 1024
+pub const MAX_VARIABLES: u64 = 128
+pub const MAX_OPERATIONS: u64 = 1024
+pub const MAX_PAYLOAD: u64 = 65_536
+const MAX_DEPTH: u64 = 48
+priv const MAX_TOKENS: u64 = 100_000
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    TooLarge
+    Syntax { offset: u64 }
+    Duplicate { offset: u64 }
+    Limit
+    Empty
+    Anonymous
+    Fragment
+    Variable
+    Unsupported
+    Unknown
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .TooLarge => "Select a GraphQL file up to 2 MiB."
+        .Syntax { offset } => "Invalid GraphQL syntax at byte ${offset + 1}."
+        .Duplicate { offset } => "Duplicate GraphQL name at byte ${offset + 1}."
+        .Limit => "GraphQL size, depth or work limit reached."
+        .Empty => "No GraphQL operations in this document."
+        .Anonymous => "An anonymous operation must be the only operation."
+        .Fragment => "Unknown or cyclic GraphQL fragment."
+        .Variable => "The operation uses an undeclared variable."
+        .Unsupported => "Unsupported GraphQL definition."
+        .Unknown => "Select a GraphQL operation."
+    }
+}
+
+@derive(Copy, Eq)
+enum Kind { Name, Punct, Int, Float, String, End }
+
+@derive(Copy)
+struct Token {
+    start: u64
+    end: u64
+    kind: Kind
+}
+
+struct Parser {
+    source: str
+    tokens: Vec<Token> = []
+    pos: u64 = 0
+}
+
+priv fn alpha(c: u8) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+}
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn punctuation(c: u8) -> bool {
+    c == '!' || c == 36 || c == '&' || c == '(' || c == ')' || c == ':' ||
+    c == '=' || c == '@' || c == '[' || c == ']' || c == '{' || c == '|' || c == '}'
+}
+
+priv fn triple(s: [u8], i: u64) -> bool {
+    i + 3 <= s.len && s[i] == '"' && s[i + 1] == '"' && s[i + 2] == '"'
+}
+
+priv fn quoted_end(s: [u8], start: u64) -> u64 fails { Error } {
+    let block = triple(s, start)
+    let i = if block { start + 3 } else { start + 1 }
+    while i < s.len {
+        let c = s[i]
+        if block {
+            if triple(s, i) { return i + 3 }
+            if c == 92 && triple(s, i + 1) { i += 4; continue }
+            if c < 32 && c != 9 && c != 10 && c != 13 { fail .Syntax { offset: i } }
+        } else {
+            if c == 92 { i += 2; continue }
+            if c == '"' {
+                let p = std.json.Pull.with_surrogates(s[start..i + 1], .Reject)
+                if (try p.skip_value()) is .Err(_) { fail .Syntax { offset: start } }
+                return i + 1
+            }
+            if c < 32 { fail .Syntax { offset: i } }
+        }
+        i += 1
+    }
+    fail .Syntax { offset: start }
+}
+
+priv fn digits_end(s: [u8], start: u64) -> u64 fails { Error } {
+    let i = start
+    while i < s.len && digit(s[i]) { i += 1 }
+    if i == start { fail .Syntax { offset: start } }
+    i
+}
+
+priv fn number_token(s: [u8], start: u64) -> Token fails { Error } {
+    let i = start
+    let kind = Kind.Int
+    if s[i] == '-' { i += 1 }
+    if i < s.len && s[i] == '0' { i += 1 }
+    else { i = digits_end(s, i)? }
+    if i < s.len && s[i] == '.' {
+        kind = .Float
+        i = digits_end(s, i + 1)?
+    }
+    if i < s.len && (s[i] == 'e' || s[i] == 'E') {
+        kind = .Float
+        i += 1
+        if i < s.len && (s[i] == '+' || s[i] == '-') { i += 1 }
+        i = digits_end(s, i)?
+    }
+    if i < s.len && (digit(s[i]) || alpha(s[i]) || s[i] == '.') { fail .Syntax { offset: i } }
+    Token { start, end: i, kind }
+}
+
+fn lex(text: str) -> Parser fails { Error } {
+    if text.len > MAX_DOCUMENT { fail .TooLarge }
+    let s: [u8] = text
+    let tokens: Vec<Token> = []
+    let i = 0u64
+    while i < s.len {
+        let start = i
+        let c = s[i]
+        if c == 32 || c == 9 || c == 10 || c == 13 || c == ',' { i += 1; continue }
+        if c == 239 && i + 2 < s.len && s[i + 1] == 187 && s[i + 2] == 191 { i += 3; continue }
+        if c == '#' {
+            while i < s.len && s[i] != 10 && s[i] != 13 { i += 1 }
+            continue
+        }
+        if tokens.len() >= MAX_TOKENS { fail .Limit }
+        let kind = Kind.Punct
+        if alpha(c) {
+            kind = .Name
+            i += 1
+            while i < s.len && (alpha(s[i]) || digit(s[i])) { i += 1 }
+            if i - start > 128 { fail .Limit }
+        } else if c == '"' {
+            kind = .String
+            i = quoted_end(s, start)?
+        } else if c == '-' || digit(c) {
+            let item = number_token(s, start)?
+            kind = item.kind
+            i = item.end
+        } else if c == '.' && i + 2 < s.len && s[i + 1] == '.' && s[i + 2] == '.' {
+            i += 3
+        } else if punctuation(c) {
+            i += 1
+        } else { fail .Syntax { offset: start } }
+        tokens.push(Token { start, end: i, kind })
+    }
+    tokens.push(Token { start: i, end: i, kind: .End })
+    Parser { source: text.clone(), tokens: move tokens }
+}
+
+fn Parser.at(p: Parser) -> u64 { p.tokens[p.pos].start }
+fn Parser.last(p: Parser) -> u64 { if p.pos == 0 { 0 } else { p.tokens[p.pos - 1].end } }
+fn Parser.kind(p: Parser) -> Kind { p.tokens[p.pos].kind }
+fn Parser.invalid(p: Parser) -> Error { .Syntax { offset: p.at() } }
+
+fn Parser.sees(p: Parser, value: str) -> bool {
+    let token = p.tokens[p.pos]
+    p.source[token.start..token.end] == value
+}
+
+fn Parser.take(mut p: Parser, value: str) -> bool {
+    if p.kind() == .End || !p.sees(value) { return false }
+    p.pos += 1
+    true
+}
+
+fn Parser.want(mut p: Parser, value: str) fails { Error } {
+    if !p.take(value) { fail p.invalid() }
+}
+
+fn Parser.name(mut p: Parser) -> str fails { Error } {
+    if p.kind() != .Name { fail p.invalid() }
+    let token = p.tokens[p.pos]
+    p.pos += 1
+    p.source[token.start..token.end].clone()
+}

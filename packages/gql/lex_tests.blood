@@ -1,0 +1,35 @@
+namespace gql
+
+test "GraphQL syntax ignores comments, commas and BOM outside quoted strings" {
+    let source = r##"﻿# test
+    query List($n: Int = 2) {
+        records(q:"Hello, \"#\" Привет", m: -1.02E-3) { ...Fields }
+    }"##
+    let p = lex(source)?
+    assert p.name()? == "query" && p.name()? == "List"
+    p.want("(")?
+    p.want("$$")?
+    assert p.name()? == "n" && p.take(":") && p.name()? == "Int"
+    p.want("=")?
+    assert p.kind() == .Int && p.take("2")
+    for item in [")", "{", "records", "(", "q", ":"] { p.want(item)? }
+    assert p.kind() == .String && p.take(r##""Hello, \"#\" Привет""##)
+    assert p.name()? == "m" && p.take(":")
+    assert p.kind() == .Float && p.take("-1.02E-3")
+    for item in [")", "{", "...", "Fields", "}", "}"] { p.want(item)? }
+    assert p.kind() == .End && p.last() == source.len && !p.take("")
+}
+
+test "block string escaped delimiters, invalid literals and limits are unambiguous" {
+    let p = lex(r#""""doc \"""
+    # comment in a description""" type Note"#)?
+    assert p.kind() == .String
+    p.pos += 1
+    assert p.take("type") && p.name()? == "Note"
+    for input in ["0x20", "01", ".5", "1..", "-e5", "1e+", "1foo", "a?", "''", "ок", "\"hello", "\"a\nb\"", "\"\\q\"", "\"\"\"incomplete"] {
+        assert (try lex(input)) is .Err(.Syntax { .. })
+    }
+    assert (try lex(std.text.repeat("A", 129))) is .Err(.Limit)
+    assert (try lex(std.text.repeat("!", 100_001))) is .Err(.Limit)
+    assert (try lex(std.text.repeat(" ", MAX_DOCUMENT + 1))) is .Err(.TooLarge)
+}

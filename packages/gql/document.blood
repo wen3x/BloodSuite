@@ -1,0 +1,231 @@
+/// A selection points one past the last entry in its subtree. This keeps
+/// nested operations flat and lets reviewers skip a subtree in constant time.
+namespace gql
+
+const MAX_FRAGMENTS: u64 = 256
+
+@derive(Copy, Eq, Show)
+pub enum Method { Query, Mutation, Subscription }
+
+pub fn Method.label(k: Method) -> str {
+    match k {
+        .Query => "query"
+        .Mutation => "mutation"
+        .Subscription => "subscription"
+    }
+}
+
+@derive(Copy, Eq)
+enum Choice { Field, Inline, Spread }
+
+struct Selection {
+    choice: Choice = .Field
+    name: str = ""
+    alias: str = ""
+    args: Vec<Argument> = []
+    end: u64 = 0
+}
+
+struct Group {
+    start: u64
+    end: u64 = 0
+    fields: Vec<Selection> = []
+    uses: Vec<str> = []
+    spreads: Vec<str> = []
+}
+
+pub struct Operation {
+    kind: Method
+    name: str
+    variables: Vec<Input> = []
+    priv body: Group
+    priv fragments: Vec<u64> = []
+}
+
+struct Fragment {
+    name: str
+    condition: str
+    body: Group
+}
+
+pub struct Document {
+    priv source: str
+    operations: Vec<Operation> = []
+    priv fragments: Vec<Fragment> = []
+}
+
+pub fn Operation.title(op: Operation) -> str {
+    if op.name == "" { "Anonymous" } else { op.name.clone() }
+}
+
+pub fn Operation.fragment_count(op: Operation) -> u64 { op.fragments.len() }
+pub fn Document.fragment_count(d: Document) -> u64 { d.fragments.len() }
+
+priv fn Parser.selections(mut p: Parser, mut group: Group, depth: u64) fails { Error } {
+    if depth > MAX_DEPTH { fail .Limit }
+    p.want("{")?
+    if p.sees("}") { fail p.invalid() }
+    while !p.take("}") {
+        if group.fields.len() >= 16_384 { fail .Limit }
+        let field = Selection {}
+        if p.take("...") {
+            if p.take("on") {
+                field.choice = .Inline
+                field.name = p.name()?
+            } else if p.kind() == .Name {
+                field.choice = .Spread
+                field.name = p.name()?
+                if !contains_name(group.spreads, field.name) {
+                    if group.spreads.len() >= MAX_FRAGMENTS { fail .Limit }
+                    group.spreads.push(field.name.clone())
+                }
+            } else { field.choice = .Inline }
+        } else {
+            let first = p.name()?
+            if p.take(":") {
+                field.alias = move first
+                field.name = p.name()?
+            } else { field.name = move first }
+            field.args = p.arguments(mut group.uses, false)?
+        }
+        p.directives(mut group.uses, false)?
+        let nested = field.choice == .Inline || (field.choice == .Field && p.sees("{"))
+        let ix = group.fields.len()
+        group.fields.push(move field)
+        if nested { p.selections(mut group, depth + 1)? }
+        let end = group.fields.len()
+        group.fields[ix].end = end
+    }
+}
+
+priv fn Parser.operation(mut p: Parser) -> Operation fails { Error } {
+    let group = Group { start: p.at() }
+    let kind = Method.Query
+    let name = ""
+    let vars: Vec<Input> = []
+    if !p.sees("{") {
+        if p.take("mutation") { kind = .Mutation }
+        else if p.take("subscription") { kind = .Subscription }
+        else if !p.take("query") { fail .Unsupported }
+        if p.kind() == .Name { name = p.name()? }
+        if p.take("(") {
+            if p.sees(")") { fail p.invalid() }
+            while !p.take(")") {
+                p.want("$$")?
+                p.input(mut vars)?
+            }
+        }
+        p.directives(mut group.uses, false)?
+    }
+    p.selections(mut group, 1)?
+    group.end = p.last()
+    Operation { kind, name: move name, variables: move vars, body: move group }
+}
+
+priv fn Parser.fragment(mut p: Parser) -> Fragment fails { Error } {
+    let body = Group { start: p.at() }
+    p.want("fragment")?
+    if p.sees("on") { fail p.invalid() }
+    let name = p.name()?
+    p.want("on")?
+    let condition = p.name()?
+    p.directives(mut body.uses, false)?
+    p.selections(mut body, 1)?
+    body.end = p.last()
+    Fragment { name: move name, condition: move condition, body: move body }
+}
+
+fn Document.fragment_id(d: Document, name: str) -> Option<u64> {
+    for i in 0..d.fragments.len() {
+        if name == d.fragments[i].name { return .Some(i) }
+    }
+    .None
+}
+
+priv struct Visit {
+    states: Vec<u8> = []
+    order: Vec<u64> = []
+}
+
+priv fn Document.visit(d: Document, group: Group, mut v: Visit, depth: u64, mut budget: u64) fails { Error } {
+    if depth > MAX_DEPTH { fail .Limit }
+    for name in group.spreads {
+        let cost = d.fragments.len() + 1
+        if budget < cost { fail .Limit }
+        budget -= cost
+        let .Some(id) = d.fragment_id(name) else { fail .Fragment }
+        if v.states[id] == 2 { continue }
+        if v.states[id] == 1 { fail .Fragment }
+        v.states[id] = 1
+        v.order.push(id)
+        d.visit(d.fragments[id].body, mut v, depth + 1, mut budget)?
+        v.states[id] = 2
+    }
+}
+
+priv fn declared(op: Operation, uses: Vec<str>, mut budget: u64) fails { Error } {
+    for name in uses {
+        let cost = op.variables.len() + 1
+        if budget < cost { fail .Limit }
+        budget -= cost
+        let found = for input in op.variables {
+            if input.name == name { break true }
+        } else { false }
+        if !found { fail .Variable }
+    }
+}
+
+priv fn Document.link(mut d: Document) fails { Error } {
+    // Limit repeated work across all operations, including shared fragments.
+    let budget = 8_000_000u64
+    for i in 0..d.operations.len() {
+        let visit = Visit {}
+        for _ in 0..d.fragments.len() { visit.states.push(0) }
+        d.visit(d.operations[i].body, mut visit, 0, mut budget)?
+        declared(d.operations[i], d.operations[i].body.uses, mut budget)?
+        for id in visit.order { declared(d.operations[i], d.fragments[id].body.uses, mut budget)? }
+        d.operations[i].fragments = move visit.order
+    }
+    // Even disconnected definitions must not contain a cycle or dangling name.
+    let all = Visit {}
+    for _ in 0..d.fragments.len() { all.states.push(0) }
+    for fragment in d.fragments { d.visit(fragment.body, mut all, 0, mut budget)? }
+}
+
+pub fn parse(text: str) -> Document fails { Error } {
+    let p = lex(text)?
+    let d = Document { source: "" }
+    while p.kind() != .End {
+        let offset = p.at()
+        if p.sees("fragment") {
+            if d.fragments.len() >= MAX_FRAGMENTS { fail .Limit }
+            let f = p.fragment()?
+            if d.fragment_id(f.name) is .Some(_) { fail .Duplicate { offset } }
+            d.fragments.push(move f)
+        } else {
+            if d.operations.len() >= MAX_OPERATIONS { fail .Limit }
+            let op = p.operation()?
+            for prev in d.operations {
+                if prev.name == "" || op.name == "" { fail .Anonymous }
+                if prev.name == op.name { fail .Duplicate { offset } }
+            }
+            d.operations.push(move op)
+        }
+    }
+    if d.operations.len() == 0 { fail .Empty }
+    d.source = move p.source
+    d.link()?
+    move d
+}
+
+pub fn Document.query(d: Document, id: u64) -> str {
+    if id >= d.operations.len() { return "" }
+    let op = d.operations[id]
+    let text = d.source[op.body.start..op.body.end].clone()
+    for i in op.fragments {
+        let g = d.fragments[i].body
+        text.push("\n\n")
+        text.push(d.source[g.start..g.end])
+    }
+    move text
+}
