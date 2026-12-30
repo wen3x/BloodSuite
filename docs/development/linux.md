@@ -43,12 +43,16 @@ For an optimized build, replace the development executable with `blood --frozen 
 
 With a fresh build and Python 3, run `scripts/bench-har` at the repository root. Add `--runs 5 --sizes 1000 10000 100000` to change the sample. The script generates deterministic HARs in a temporary directory, starts a new process per sample and verifies both the imported count and the expected matches for `items/9`. Python is only a development dependency for this script.
 
-The initial development build used Blood 0.0.26 on an x86-64 Linux guest with an AMD EPYC 9V74, a two-core CPU quota and an 8 GiB memory limit. Medians of three trials with warm filesystem caches follow.
+For a paired comparison, keep a copy of the previous development executable and run `scripts/bench-har --compare build/previous --exe build/bloodsuite --runs 5`. Each trial runs both programs against identical bytes and alternates the order. The script prints each executable’s SHA-256 and checks both result counts.
 
-| Entries | HAR bytes | Read and index | Filter |
-| ---: | ---: | ---: | ---: |
-| 10,000 | 2,827,817 | 177.03 ms | 1.39 ms |
-| 100,000 | 28,477,817 | 1,714.80 ms | 15.46 ms |
+On an AMD EPYC 9V74 Linux guest with a two-core CPU quota and 8 GiB of RAM, the following medians compare five paired trials with Blood 0.0.26 development builds. The baseline was `2da838f`. The updated parser walks the HAR envelope incrementally and collects each entry’s metadata in one pass.
+
+| Entries | HAR bytes | Baseline load | Updated load | Baseline filter | Updated filter |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 2,827,817 | 229.66 ms | 175.33 ms | 2.70 ms | 3.10 ms |
+| 100,000 | 28,477,817 | 2,940.78 ms | 1,457.83 ms | 46.89 ms | 31.13 ms |
+
+The updated 100,000-row load ranged from 1.30 to 1.83 seconds. One filter sample took 261.37 ms, over the 250 ms target. The filter implementation was unchanged. These guest measurements include scheduling variation.
 
 The monotonic timer covers reading, decoding, indexing and the first pair of previews. Filtering covers one substring search over the resulting history. Process startup, window setup, rendering and persistent project storage are outside the timed interval. Real browsers can produce much larger or more deeply nested entries.
 

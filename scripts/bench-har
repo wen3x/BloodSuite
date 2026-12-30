@@ -36,39 +36,49 @@ def write_har(path, count):
         out.write(']}}')
 
 
-def measure(exe, directory, size, runs):
+def measure(programs, directory, size, runs):
     source = directory / 'fixture.har'
     write_har(source, size)
     matches = sum(str(i).startswith('9') for i in range(size))
     print(f'{size} entries  {source.stat().st_size} bytes')
-    loads, filters = [], []
+    samples = {label: [] for label, _ in programs}
     for i in range(runs):
-        data = subprocess.run(
-            [exe, '--check-har', source, 'items/9'], check=True,
-            text=True, stdout=subprocess.PIPE, timeout=90,
-        )
-        result = json.loads(data.stdout)
-        if result['entries'] != size or result['matches'] != matches:
-            raise RuntimeError(f'Unexpected record counts {result}')
-        loads.append(result['load_us'] / 1000)
-        filters.append(result['filter_us'] / 1000)
-        print(f'  run {i + 1}  {loads[-1]:.2f} ms load  {filters[-1]:.2f} ms filter', flush=True)
-    print(f'  median  {statistics.median(loads):.2f} ms load  {statistics.median(filters):.2f} ms filter')
+        # Both executables see identical bytes. Alternate who goes first.
+        for label, exe in (programs if i % 2 == 0 else programs[::-1]):
+            data = subprocess.run(
+                [exe, '--check-har', source, 'items/9'], check=True,
+                text=True, stdout=subprocess.PIPE, timeout=90,
+            )
+            result = json.loads(data.stdout)
+            if result['entries'] != size or result['matches'] != matches:
+                raise RuntimeError(f'Unexpected record counts {result}')
+            load = result['load_us'] / 1000
+            search = result['filter_us'] / 1000
+            samples[label].append((load, search))
+            print(f'  run {i + 1}  {label}  {load:.2f} ms load  {search:.2f} ms filter', flush=True)
+    for label, rows in samples.items():
+        loads, filters = zip(*rows)
+        print(f'  median  {label}  {statistics.median(loads):.2f} ms load  {statistics.median(filters):.2f} ms filter')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--exe', type=Path, default=Path('build/bloodsuite'))
+    parser.add_argument('--compare', type=Path, help='Also time this baseline executable in each trial')
     parser.add_argument('--runs', type=int, default=3, choices=range(1, 21), metavar='1..20')
     parser.add_argument('--sizes', type=int, nargs='+', default=[10000, 100000])
     opts = parser.parse_args()
     if any(n < 1 or n > 100000 for n in opts.sizes):
         parser.error('Choose sizes between 1 and 100000')
     print(platform.system(), platform.machine(), platform.release())
-    print('Executable SHA-256', hashlib.sha256(opts.exe.read_bytes()).hexdigest())
+    programs = [('candidate', opts.exe.resolve())]
+    if opts.compare:
+        programs.insert(0, ('baseline', opts.compare.resolve()))
+    for label, exe in programs:
+        print(label, 'SHA-256', hashlib.sha256(exe.read_bytes()).hexdigest())
     with tempfile.TemporaryDirectory(prefix='bloodsuite-bench-') as name:
         for size in opts.sizes:
-            measure(opts.exe.resolve(), Path(name), size, opts.runs)
+            measure(programs, Path(name), size, opts.runs)
 
 
 if __name__ == '__main__':

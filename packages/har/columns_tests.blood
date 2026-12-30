@@ -23,3 +23,19 @@ test "wrong column types keep source positions in import errors" {
         assert (try parse(doc)) is .Err(.InvalidEntry(2))
     }
 }
+
+test "the envelope accepts escaped names and verifies fields after the entries array" {
+    let src = r#"{"vendor":[{"log":false}],"l\u006fg":{"entries":[],"version":"1.2","entries":[false],"version":"2"},"log":null}"#
+    assert parse(src)?.len() == 0
+    assert parse(r#"{"log":{"entr\u0069es":[],"version":null}}"#)?.len() == 0
+    let prefix = r#"{"log":{"entries":[{"request":{"url":"https://localhost","method":"GET"},"response":{"status":200}}]"#
+    for suffix in [r#","version":"2"}}"#, r#"},"vendor":bad}"#, "}} {}", "}", ""] {
+        assert (try parse("$prefix$suffix")) is .Err(.InvalidLog)
+    }
+}
+
+test "cancellation is effective before scanning the remainder of an archive" {
+    let broken_tail = r#"{"log":{"entries":[{"request":{"url":"https://localhost/","method":"GET"},"response":{"status":200}}, malformed"#
+    assert (try visit(broken_tail, |move _item| { false })) is .Err(.Cancelled)
+    assert (try parse(broken_tail)) is .Err(.InvalidLog)
+}

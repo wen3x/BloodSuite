@@ -44,3 +44,24 @@ test "cancel and reopen ignores stale polls, jobs and completions" {
         jobs.stop()
     }
 }
+
+test "late envelope errors never publish staged rows over an annotated archive" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed } {
+        let start = r#"{"log":{"entries":[{"request":{"method":"GET","url":"https://localhost/new"},"response":{"status":200}}]"#
+        let jobs = Imports.new()
+        defer Imports.release(move jobs)
+        let s = State { page: .Open, path: "late.har", archive: example_archive() }
+        s.archive.rows[2].note = "Keep this"
+        for end in [r#","version":"2"}}"#, "}} trailing"] {
+            std.sys.write_text("late.har", "$start$end")?
+            let effects = update_imports(mut s, .Open, ui.Cmds.new<Msg>(), 0, jobs)
+            let .Ok(job) = jobs.input.try_recv() else { assert false; return }
+            jobs.read(job)
+            let ticket = s.ticket
+            let _ = update_imports(mut s, .PollImport(ticket), move effects, 0, jobs)
+            assert !s.loading && s.page == .Open && s.error != ""
+            assert s.archive.selected == .Some(2) && s.archive.rows[2].note == "Keep this"
+        }
+        jobs.stop()
+    }
+}

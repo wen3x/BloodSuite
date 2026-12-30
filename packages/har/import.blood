@@ -136,35 +136,66 @@ priv fn exchange(entry: std.json.Cursor, index: u64, mut remaining: u64, mut bud
     }
 }
 
-/// Deliver records in source order without a second vector of exchanges.
-/// Keep partial output private until this returns. A false result cancels the import.
+// Pull envelopes in source order. The scanner bounds and validates just
+// one entry before we project it. A cancellation need not scan the tail.
 @inline
-pub fn visit(bytes: [u8], emit: |move wire.Exchange| -> bool) fails { ImportError } {
-    if bytes.len > MAX_ARCHIVE_BYTES { fail .TooLarge }
+priv fn entries(mut data: std.json.Pull, emit: |move wire.Exchange| -> bool) fails { ImportError, std.json.Bad } {
     let count = 0u64
     let remaining = MAX_HEADERS
     let budget = Budget {}
-    try {
-        let docs = std.json.Cursor.new(bytes)
-        let .Some(root) = docs.next_doc()? else { fail ImportError.InvalidLog }
-        if !docs.at_end() { fail ImportError.InvalidLog }
-        let log = root.field("log")?
-        if log.str_or("version", "1.2")? != "1.2" { fail ImportError.InvalidLog }
-        let items = log.field("entries")?
-        while items.next_elem()? is .Some(item) {
-            if count == MAX_ENTRIES { fail ImportError.TooManyEntries }
-            let record = try {
-                exchange(item, count + 1, mut remaining, mut budget)?
-            } catch {
-                std.json.Bad { .. } => fail ImportError.InvalidEntry(count + 1)
-                _ => ?
-            }
-            if record.request.method == "" || record.request.url == "" || record.response.status > 999 {
-                fail ImportError.InvalidEntry(count + 1)
-            }
-            if !emit(move record) { fail ImportError.Cancelled }
-            count += 1
+    data.enter_array()?
+    while data.next_elem_kind()? is .Some(_) {
+        if count == MAX_ENTRIES { fail ImportError.TooManyEntries }
+        let item = std.json.Cursor.new(data.read_raw()?)
+        let record = try {
+            exchange(item, count + 1, mut remaining, mut budget)?
+        } catch {
+            std.json.Bad { .. } => fail ImportError.InvalidEntry(count + 1)
+            _ => ?
         }
+        if record.request.method == "" || record.request.url == "" || record.response.status > 999 {
+            fail ImportError.InvalidEntry(count + 1)
+        }
+        if !emit(move record) { fail ImportError.Cancelled }
+        count += 1
+    }
+}
+
+@inline
+priv fn log_fields(mut data: std.json.Pull, emit: |move wire.Exchange| -> bool) fails { ImportError, std.json.Bad } {
+    let seen_entries = false
+    let seen_version = false
+    data.enter_object()?
+    while data.next_field_key()? is .Some(key) {
+        if !seen_entries && std.json.key_eq(key, "entries") {
+            seen_entries = true
+            entries(mut data, emit)?
+        } else if !seen_version && std.json.key_eq(key, "version") {
+            seen_version = true
+            if data.peek_kind()? == .Null { data.read_null()? }
+            else if data.read_str()? != "1.2" { fail ImportError.InvalidLog }
+        } else { data.skip_value()? }
+    }
+    if !seen_entries { fail ImportError.InvalidLog }
+}
+
+/// Deliver records in source order without a second vector of exchanges.
+/// Keep partial output private until this returns. A late version field or
+/// malformed trailer can invalidate earlier entries. Returning false cancels.
+@inline
+pub fn visit(bytes: [u8], emit: |move wire.Exchange| -> bool) fails { ImportError } {
+    if bytes.len > MAX_ARCHIVE_BYTES { fail .TooLarge }
+    let data = std.json.Pull.new(bytes)
+    let seen_log = false
+    try {
+        data.enter_object()?
+        while data.next_field_key()? is .Some(key) {
+            if !seen_log && std.json.key_eq(key, "log") {
+                seen_log = true
+                log_fields(mut data, emit)?
+            } else { data.skip_value()? }
+        }
+        if !seen_log || !data.at_end() { fail ImportError.InvalidLog }
     } catch {
         std.json.Bad { .. } => fail .InvalidLog
         _ => ?
