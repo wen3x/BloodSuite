@@ -1,0 +1,164 @@
+namespace api
+
+fn notes_contract() -> openapi.Spec fails { openapi.Error } {
+    openapi.parse(r##"openapi: 3.1.0
+paths:
+  /notes/{id}:
+    put:
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: integer, minimum: 1}}
+        - {in: query, name: mode, required: true, schema: {type: string, enum: [write, save]}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Note'}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Note'}
+        '204': {description: Empty}
+        '4XX':
+          content:
+            application/problem+json:
+              schema: {type: object, required: [detail]}
+        '502':
+          content:
+            application/json:
+              schema: {type: boolean}
+    head:
+      responses:
+        '200': {description: OK}
+components:
+  schemas:
+    Note:
+      type: object
+      required: [id, title]
+      properties:
+        id: {type: integer, readOnly: true}
+        title: {type: string, minLength: 1}
+"##)?
+}
+
+fn note_record() -> wire.Exchange {
+    wire.Exchange {
+        request: wire.Request {
+            url: "https://user@example.test/notes/42?mode=write&key=SENSITIVE#private"
+            method: "PUT"
+            headers: [wire.Header { name: "Authorization", value: "private" }]
+            body: wire.Body { mime: "application/json", content: .Some(r#"{"title":"Запись"}"#) }
+        }
+        response: wire.Response {
+            status: 200
+            headers: [wire.Header { name: "Content-Type", value: "Application/JSON; charset=utf-8" }]
+            body: wire.Body {
+                encoding: "base64"
+                content: .Some(wire.encode(.Base64, r#"{"title":"Запись","id":9}"#))
+            }
+        }
+    }
+}
+
+test "check path query request and Base64 response independently without changing the source" {
+    let spec = notes_contract()?
+    let row = note_record()
+    let ok = inspect(spec, row)
+    assert ok.verdict() == .Passed && ok.operation == .Some(0)
+    assert ok.route.checked == 2 && ok.request.checked > 0 && ok.response.checked > 0
+    assert row.response.body.encoding == "base64" && row.request.url.contains("SENSITIVE")
+    row.request.url = "https://example.test/notes/0?mode=write"
+    row.request.body.content = .Some(r#"{"title":"Text","id":86}"#)
+    row.response.body = wire.Body { content: .Some(r#"{"title":"Text"}"#) }
+    let errors = inspect(spec, row)
+    assert errors.verdict() == .Mismatch && errors.route.note.starts_with("Path/id")
+    assert errors.request.note == "Body/id is read-only" && errors.response.note == "Body/id is required"
+    assert errors.status.verdict == .Passed
+    row.request.url = "https://example.test/notes/2?mode=private-value"
+    let invalid = inspect(spec, row)
+    assert invalid.route.note.starts_with("Query/mode") && !invalid.route.note.contains("private-value")
+}
+
+test "missing evidence, empty content and schema violations have different results" {
+    let spec = notes_contract()?
+    let row = note_record()
+    row.request.body.content = .None
+    row.response.body = wire.Body {}
+    let missing = inspect(spec, row)
+    assert missing.request.verdict == .Unavailable && missing.response.verdict == .Unavailable
+    assert missing.verdict() == .Partial
+    row.request.headers = [wire.Header { name: "Content-Length", value: "0" }]
+    assert inspect(spec, row).request.verdict == .Mismatch
+    row.request.headers = []
+    row.request.body.content = .Some("")
+    assert inspect(spec, row).request.verdict == .Mismatch
+    row.request.body.content = .Some("{")
+    assert inspect(spec, row).request.note.contains("valid JSON")
+    row.request.body.content = .Some(std.text.repeat("x", 65_537))
+    assert inspect(spec, row).request.verdict == .Unavailable
+    row.response.body = wire.Body { content: .Some("**"), encoding: "base64" }
+    assert inspect(spec, row).response.verdict == .Unavailable
+}
+
+test "match response class and structured JSON media types and report absent response rules" {
+    let spec = notes_contract()?
+    let row = note_record()
+    row.response = wire.Response {
+        status: 422
+        body: wire.Body { mime: "application/problem+json", content: .Some(r#"{"detail":"invalid"}"#) }
+    }
+    let problem = inspect(spec, row)
+    assert problem.verdict() == .Passed && problem.status.note.contains("4XX")
+    row.response.body.mime = "application/json"
+    assert inspect(spec, row).response.verdict == .Mismatch
+    row.response.body.mime = ""
+    assert inspect(spec, row).response.verdict == .Partial
+    row.response.status = 501
+    let unexpected = inspect(spec, row)
+    assert unexpected.status.verdict == .Mismatch && unexpected.response.verdict == .Unavailable
+    row.response.status = 0
+    assert inspect(spec, row).verdict() == .Partial
+}
+
+test "a locally generated status is never compared as a recorded API reply" {
+    let spec = notes_contract()?
+    let row = note_record()
+    row.response = wire.Response { status: 502, body: wire.Body { mime: "application/json", content: .Some("true") } }
+    assert inspect(spec, row).verdict() == .Passed
+    row.response.source = .ProxyError
+    assert inspect(spec, row).status.verdict == .Unavailable
+    row.response.status = 499
+    row.response.source = .Cancelled
+    assert inspect(spec, row).verdict() == .Partial
+    row.response.source = .Recorded
+    assert inspect(spec, row).response.verdict == .Mismatch
+}
+
+test "HEAD and no-content statuses are checked even without media definitions" {
+    let spec = notes_contract()?
+    let row = note_record()
+    row.response.status = 204
+    assert inspect(spec, row).response.verdict == .Mismatch
+    row.response.body = wire.Body {}
+    assert inspect(spec, row).verdict() == .Passed
+    row.request.method = "HEAD"
+    row.request.body = wire.Body {}
+    row.response.status = 200
+    row.response.headers = [wire.Header { name: "Content-Length", value: "400" }]
+    assert inspect(spec, row).verdict() == .Passed
+    row.request.method = "DELETE"
+    assert inspect(spec, row).verdict() == .Unmatched
+    row.request.url = "wss://example.test/notes/42"
+    assert inspect(spec, row).verdict() == .Unavailable
+}
+
+test "conflicting metadata is not evidence of an invalid response" {
+    let spec = notes_contract()?
+    let row = note_record()
+    row.response.body.mime = "text/plain"
+    assert inspect(spec, row).response.verdict == .Unavailable
+    row.response.headers = []
+    assert inspect(spec, row).response.verdict == .Mismatch
+    row.request.url = "https://example.test/notes/42?query=${std.text.repeat("x", 9000)}"
+    assert inspect(spec, row).verdict() == .Unavailable
+}

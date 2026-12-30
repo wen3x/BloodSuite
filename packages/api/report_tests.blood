@@ -1,0 +1,38 @@
+namespace api
+
+test "report exposes a row number and fixed labels without caller-controlled text" {
+    let report = Report {}
+    assert report.exit_code() == 4
+    let spec = notes_contract()?
+    let row = note_record()
+    report.add(inspect(spec, row))
+    assert report.exit_code() == 0
+    row.request.url = "https://example.test/notes/42?mode=PRIVATE"
+    row.request.body.content = .Some(r#"{"title":"PRIVATE","title":"other"}"#)
+    let issue = inspect(spec, row)
+    let one = issue.summary(32)
+    assert one.contains("\"entry\":32") && one.contains("\"outcome\":\"mismatch\"")
+    report.add(issue)
+    assert report.entries == 2 && report.mismatch == 1 && report.passed == 1 && report.exit_code() == 3
+    let text = report.summary()
+    for word in ["title", "mode", "PRIVATE", "example.test", "notes", "Body", "Query", "42"] {
+        assert !one.contains(word) && !text.contains(word)
+    }
+    let json = std.json.Cursor.new(text)
+    let sample = json.field("samples")?.index(0)?
+    assert sample.field("entry")?.as_u64()? == 2 && sample.field("request")?.as_str()? == "mismatch"
+}
+
+test "reports count every row even when the list of nonpassing examples fills up" {
+    let report = Report {}
+    let spec = notes_contract()?
+    let row = note_record()
+    row.request.method = "DELETE"
+    let no_match = inspect(spec, row)
+    for _ in 0..MAX_SAMPLES { report.add(no_match) }
+    assert !report.truncated && report.unmatched == MAX_SAMPLES && report.exit_code() == 4
+    row.request.url = "file:///test"
+    report.add(inspect(spec, row))
+    assert report.unavailable == 1 && report.truncated && report.samples.len() == MAX_SAMPLES
+    assert report.entries == MAX_SAMPLES + 1
+}

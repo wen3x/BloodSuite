@@ -1,0 +1,74 @@
+/// The wire format of a report is deliberately distinct from Inspection.
+/// No free-form diagnostic, field name, URL or example enters the export.
+namespace api
+
+pub const MAX_SAMPLES: u64 = 100
+
+priv fn code(v: Verdict) -> str {
+    match v {
+        .Passed => "passed"
+        .Mismatch => "mismatch"
+        .Partial => "partial"
+        .Unmatched => "unmatched"
+        .Unavailable => "unavailable"
+    }
+}
+
+@derive(std.Json)
+struct Sample {
+    entry: u64
+    outcome: str
+    parameters: str
+    request: str
+    status: str
+    response: str
+}
+
+priv fn sample(entry: u64, r: Inspection) -> Sample {
+    Sample {
+        entry, outcome: code(r.verdict()), parameters: code(r.route.verdict)
+        request: code(r.request.verdict), status: code(r.status.verdict), response: code(r.response.verdict)
+    }
+}
+
+pub fn Inspection.summary(r: Inspection, entry: u64) -> str {
+    std.json.encode(sample(entry, r))
+}
+
+@derive(std.Json)
+pub struct Report {
+    version: u64 = 1
+    entries: u64 = 0
+    passed: u64 = 0
+    mismatch: u64 = 0
+    partial: u64 = 0
+    unmatched: u64 = 0
+    unavailable: u64 = 0
+    truncated: bool = false
+    priv samples: Vec<Sample> = []
+}
+
+pub fn Report.add(mut report: Report, r: Inspection) {
+    report.entries += 1
+    match r.verdict() {
+        .Passed => { report.passed += 1; return }
+        .Mismatch => report.mismatch += 1
+        .Partial => report.partial += 1
+        .Unmatched => report.unmatched += 1
+        .Unavailable => report.unavailable += 1
+    }
+    if report.samples.len() >= MAX_SAMPLES {
+        report.truncated = true
+    } else {
+        let n = report.entries
+        report.samples.push(sample(n, r))
+    }
+}
+
+pub fn Report.summary(report: Report) -> str { std.json.encode(report) }
+
+pub fn Report.exit_code(report: Report) -> u8 {
+    if report.mismatch > 0 { return 3 }
+    if report.entries == 0 || report.passed != report.entries { return 4 }
+    0
+}

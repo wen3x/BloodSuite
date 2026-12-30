@@ -1,0 +1,201 @@
+/// Compare one immutable exchange with a local OpenAPI file. Only the
+/// request path and query influence route checks. No access to a client,
+/// clipboard, project store or network is needed for this operation.
+namespace api
+
+@derive(Copy, Eq, Show)
+pub enum Verdict { Passed, Mismatch, Partial, Unavailable, Unmatched }
+
+pub fn Verdict.label(result: Verdict) -> str {
+    match result {
+        .Passed => "Passed"
+        .Mismatch => "Mismatch"
+        .Partial => "Partial"
+        .Unavailable => "Unavailable"
+        .Unmatched => "No route"
+    }
+}
+
+pub struct Finding {
+    verdict: Verdict = .Unavailable
+    note: str = ""
+    checked: u64 = 0
+}
+
+pub struct Inspection {
+    operation: Option<u64> = .None
+    route: Finding = Finding {}
+    request: Finding = Finding {}
+    status: Finding = Finding {}
+    response: Finding = Finding {}
+}
+
+pub fn Inspection.verdict(r: Inspection) -> Verdict {
+    if r.operation is .None { return r.route.verdict }
+    let outcome = Verdict.Passed
+    for v in [r.route.verdict, r.request.verdict, r.status.verdict, r.response.verdict] {
+        if v == .Mismatch { return .Mismatch }
+        if v != .Passed { outcome = .Partial }
+    }
+    outcome
+}
+
+priv fn checked(result: openapi.Check, success: str) -> Finding {
+    let count = result.checked
+    if result.unavailable { return Finding { note: result.problem.clone(), checked: count } }
+    if !result.ok() {
+        return Finding { verdict: .Mismatch, note: result.problem.clone(), checked: count }
+    }
+    if result.partial {
+        return Finding { verdict: .Partial, note: "Some constraints could not be checked.", checked: count }
+    }
+    Finding { verdict: .Passed, note: success.clone(), checked: count }
+}
+
+priv fn unavailable(note: str) -> Finding { Finding { note: note.clone() } }
+priv fn mismatch(note: str) -> Finding { Finding { verdict: .Mismatch, note: note.clone() } }
+priv fn passed(note: str) -> Finding { Finding { verdict: .Passed, note: note.clone() } }
+
+@derive(Copy, Eq)
+enum Evidence { Unknown, Empty, Present }
+
+struct Media {
+    name: str = ""
+    size: Evidence = .Unknown
+}
+
+/// A body omitted by a HAR exporter is not evidence that the actual body
+/// was empty. Use Content-Length only to distinguish zero from nonzero.
+priv fn metadata(body: wire.Body, headers: [wire.Header]) -> Option<Media> {
+    let media = Media { name: openapi.media_type(body.mime) }
+    if body.mime != "" && media.name == "" { return .None }
+    for h in headers {
+        if h.name.len != 12 && h.name.len != 14 { continue }
+        let name = std.text.lower(h.name)
+        if name == "content-type" {
+            let value = openapi.media_type(h.value)
+            if value == "" || (media.name != "" && media.name != value) { return .None }
+            media.name = move value
+        } else if name == "content-length" {
+            if h.value.len > 32 { return .None }
+            let length: Option<u64> = try std.num.parse_u64(h.value.trim())
+            let .Some(n) = length else { return .None }
+            let evidence = if n == 0 { Evidence.Empty } else { Evidence.Present }
+            if media.size != .Unknown && media.size != evidence { return .None }
+            media.size = evidence
+        }
+    }
+    .Some(move media)
+}
+
+priv fn payload(body: wire.Body) -> Option<str> {
+    let .Some(raw) = body.content else { return .Some("") }
+    if body.encoding == "" {
+        if raw.len > openapi.MAX_EXAMPLE { return .None }
+        return .Some(raw.clone())
+    }
+    if body.encoding != "base64" || raw.len > 90_000 { return .None }
+    let .Ok(decoded) = try wire.decode(.Base64, raw) else { return .None }
+    if decoded.len > openapi.MAX_EXAMPLE { return .None }
+    .Some(move decoded)
+}
+
+priv fn body_finding(spec: openapi.Spec, id: u64, body: wire.Body, headers: [wire.Header], key: str) -> Finding {
+    let input = key == ""
+    let .Some(media) = metadata(body, headers) else { return unavailable("Invalid or conflicting body metadata.") }
+    let result = if input { try spec.request_content(id, media.name) }
+        else { try spec.response_content(id, key, media.name) }
+    let content = match move result {
+        .Ok(declared) => move declared
+        .Err(reason) => return unavailable(reason.message())
+    }
+    let .Some(text) = payload(body) else { return unavailable("Expected UTF-8 or Base64 text up to 64 KiB.") }
+    if text == "" {
+        if media.size == .Present { return unavailable("Body data is absent from the log.") }
+        if body.content is .None && media.size == .Unknown &&
+            (content.required || (!input && content.match_kind != .None) || media.name != "") {
+            return unavailable("Body data is absent from the log.")
+        }
+        if content.required { return mismatch("Body is required.") }
+        if !input && content.match_kind != .None {
+            return Finding { verdict: .Partial, note: "Empty response. No value to check against the schema." }
+        }
+        return passed("No body required.")
+    }
+    if content.match_kind == .None { return mismatch("The operation does not declare a body.") }
+    if content.match_kind == .Unknown { return unavailable("No media type recorded. Multiple formats are declared.") }
+    if content.match_kind == .Different { return mismatch("The recorded media type is not declared.") }
+    if !content.payload.json() {
+        return Finding { verdict: .Partial, note: "Media type matched. Only JSON values are checked." }
+    }
+    let kind = if !input { openapi.BodyKind.Response }
+        else if content.required { openapi.BodyKind.RequiredRequest } else { openapi.BodyKind.Request }
+    let review = spec.check_body(content.payload, text, kind)
+    let finding = checked(review, "JSON matches the supported schema rules.")
+    if finding.verdict == .Passed && content.match_kind == .Inferred {
+        finding.verdict = .Partial
+        finding.note = "JSON checked against the only declared media type. Type missing in log."
+    } else if finding.verdict == .Partial && content.payload.schema is .None {
+        finding.note = "Valid JSON. No schema declared for this media type."
+    }
+    move finding
+}
+
+priv fn Inspection.reply(mut r: Inspection, spec: openapi.Spec, id: u64, record: wire.Exchange) {
+    let res = record.response
+    if res.source != .Recorded {
+        r.status = if res.source == .Cancelled { unavailable("Cancelled before delivery.") }
+            else { unavailable("Proxy error. No API response available.") }
+        r.response = unavailable("Local messages are excluded from response checks.")
+        return
+    }
+    if res.status == 0 {
+        r.status = unavailable("No HTTP response recorded.")
+        r.response = unavailable("No recorded response body.")
+        return
+    }
+    let result = try spec.response_key(id, res.status)
+    let key = match move result {
+        .Err(reason) => {
+            r.status = unavailable(reason.message())
+            r.response = unavailable("No response definition available.")
+            return
+        }
+        .Ok(.None) => {
+            r.status = mismatch("HTTP ${res.status} is not declared for this operation.")
+            r.response = unavailable("No schema for this status.")
+            return
+        }
+        .Ok(.Some(value)) => move value
+    }
+    r.status = passed("HTTP ${res.status} matches $key.")
+    if std.text.upper(record.request.method) == "HEAD" || res.status < 200 || res.status == 204 || res.status == 205 || res.status == 304 {
+        if res.body.content is .Some(text) && text != "" {
+            r.response = mismatch("This method or status does not allow response content.")
+        } else { r.response = passed("No response body expected.") }
+        return
+    }
+    r.response = body_finding(spec, id, res.body, res.headers, key)
+}
+
+priv fn no_route(note: str) -> Inspection { Inspection { route: unavailable(note) } }
+
+pub fn inspect(spec: openapi.Spec, record: wire.Exchange) -> Inspection {
+    let req = record.request
+    if req.url.len > 65_536 { return no_route("Recorded URL exceeds 64 KiB.") }
+    let .Ok(url) = try std.url.parse_view(req.url) else { return no_route("Invalid HTTP URL.") }
+    if url.scheme != "http" && url.scheme != "https" { return no_route("Only HTTP and HTTPS records can be checked.") }
+    let target = url.path.to_owned()
+    if url.query is .Some(query) { target.push("?"); target.push(query) }
+    if target.len > openapi.MAX_TARGET { return no_route("Recorded request target exceeds 8 KiB.") }
+    let .Some(id) = spec.find_operation(req.method, target) else {
+        return Inspection { route: Finding { verdict: .Unmatched, note: "No operation matches the method and path." } }
+    }
+    let r = Inspection {
+        operation: .Some(id)
+        route: checked(spec.check_target(id, target), "Path and query match the supported rules.")
+        request: body_finding(spec, id, req.body, req.headers, "")
+    }
+    r.reply(spec, id, record)
+    move r
+}
