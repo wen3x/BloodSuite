@@ -1,0 +1,51 @@
+namespace gql
+
+priv fn review(s: Schema, text: str) -> Check fails { Error } {
+    let d = parse(text)?
+    s.check_operation(d, 0)
+}
+
+test "review GraphQL fields by schema name across aliases, spreads, objects and scalar leaves" {
+    let s = notes_schema()?
+    let good = review(s, r#"query One($id: ID!) { n: note(id: $id) { __typename ...F ...F ... on Note { title } } }
+        fragment F on Note { id tag }"#)?
+    assert good.ok() && good.checked == 5 && !good.partial
+    assert review(s, "{ notes { bad: missing } }")?.problem == "Note/missing is not declared"
+    assert review(s, "{ notes }")?.problem == "Query/notes requires a selection"
+    assert review(s, "{ notes { tag { value } } }")?.problem == "Note/tag is a leaf field"
+    assert review(s, "{ notes { ... on Query { notes { id } } } }")?.problem == "Fragment on Query cannot match Note"
+    assert review(s, "{ notes { ...F } } fragment F on Note { nope }")?.problem == "Note/nope is not declared"
+    assert review(s, "{ note { id } }")?.problem == "Query/note/id is required"
+    assert review(s, "subscription Tick { changed { title } }")?.ok()
+    assert review(s, "mutation Save { add(input:{title:\"x\",labels:[WORK HOME]}) { id } }")?.ok()
+    assert review(s, "query Find($$id: ID!) { note(id:$$id) { id } }")?.ok()
+    assert review(Schema {}, "{ notes }")?.partial
+}
+
+test "GraphQL argument positions enforce nullability, list wrappers and defaults" {
+    let s = notes_schema()?
+    assert review(s, r#"query A($x: ID = "42") { note(id:$x) { id } }"#)?.ok()
+    assert !review(s, r#"query A($x: ID) { note(id:$x) { id } }"#)?.ok()
+    assert !review(s, r#"query A($x: Int!) { note(id:$x) { id } }"#)?.ok()
+    assert review(s, r#"query A($xs:[Tag!]!) { notes(labels:$xs) { title } }"#)?.ok()
+    assert !review(s, r#"query A($xs:[Tag]) { notes(labels:$xs) { title } }"#)?.ok()
+    assert !review(s, "query A($$x:Boolean) { notes { id } }")?.ok()
+    assert !review(s, "query A($$x:Int = false) { notes(limit:$$x){ id } }")?.ok()
+    assert !review(s, "{ notes(limit:2147483648) { id } }")?.ok()
+    assert !review(s, "{ notes(filter:{pinned:0}) { id } }")?.ok()
+    assert !review(s, "{ notes(skip:10) { id } }")?.ok()
+    assert review(s, "{ notes(labels:WORK) { id } }")?.ok()
+    assert !review(s, "{ notes(labels:\"WORK\") { id } }")?.ok()
+    assert !review(s, "{ notes(labels:[WORK UNKNOWN]) { id } }")?.ok()
+    assert !review(s, "mutation M { add(input:{labels:[]}) { id } }")?.ok()
+    assert review(s, "mutation M($$x:String!){add(input:{title:$$x labels:[]}){title}}")?.ok()
+    assert review(s, "mutation M{add(input:{title:\"t\" labels:[] color:\"#fff\"}){title}}")?.partial
+}
+
+test "GraphQL checks handle possible interface and union selections" {
+    let s = parse_schema("type Query { feed: [Item!]! } union Item = A | B interface Entry { id: ID! } type A implements Entry { id: ID! } type B { ok: Int }")?
+    assert review(s, "{ feed { __typename ... on A { id ... on Entry { id } } ... on B { ok } } }")?.ok()
+    assert !review(s, "{ feed { ... on B { ... on Entry { id } } } }")?.ok()
+    assert !review(s, "{ feed { id } }")?.ok()
+    assert !review(s, "mutation Write { x }")?.ok()
+}

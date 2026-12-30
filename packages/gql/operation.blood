@@ -1,0 +1,113 @@
+/// Validate each distinct fragment body once per selected operation. Never
+/// expand a fragment graph into a potentially exponential query tree.
+namespace gql
+
+priv fn overlap(a: Definition, b: Definition, mut c: Check) -> bool fails { Error } {
+    if !composite(a.shape) || !composite(b.shape) { return false }
+    if a.name == b.name { return true }
+    c.spend(a.members.len() + b.members.len() + 1)?
+    if a.shape == .Object && b.shape == .Object { return false }
+    if a.shape == .Object {
+        if b.shape == .Union { return contains_name(b.members, a.name) }
+        return contains_name(a.members, b.name)
+    }
+    if b.shape == .Object { return overlap(b, a, mut c)? }
+    c.partial = true
+    true
+}
+
+priv fn field_id(fields: Vec<Field>, name: str) -> Option<u64> {
+    for i in 0..fields.len() { if fields[i].name == name { return .Some(i) } }
+    .None
+}
+
+priv fn Schema.selections(s: Schema, d: Document, op: Operation, group: Group, base: u64,
+    start: u64, end: u64, mut c: Check) -> str fails { Error } {
+    let def = s.types[base]
+    let at = start
+    while at < end {
+        let i = at
+        let sel = group.fields[i]
+        at = sel.end
+        c.spend(1)?
+        if sel.choice != .Field {
+            let condition = sel.name.clone()
+            if sel.choice == .Spread {
+                c.spend(d.fragments.len())?
+                let .Some(ix) = d.fragment_id(sel.name) else { fail .Fragment }
+                condition = d.fragments[ix].condition.clone()
+            }
+            let target = base
+            if condition != "" {
+                let .Some(id) = s.type_id(condition) else { return "Unknown fragment type $condition" }
+                if !overlap(def, s.types[id], mut c)? { return "Fragment on $condition cannot match ${def.name}" }
+                target = id
+            }
+            if sel.choice == .Inline {
+                let issue = s.selections(d, op, group, target, i + 1, at, mut c)?
+                if issue != "" { return move issue }
+            }
+            continue
+        }
+        let nested = at > i + 1
+        let path = "${def.name}/${sel.name}"
+        c.checked += 1
+        if sel.name == "__typename" {
+            if nested || sel.args.len() > 0 { return "$path does not accept arguments or a selection" }
+            continue
+        }
+        c.spend(def.fields.len())?
+        let .Some(ix) = field_id(def.fields, sel.name) else { return "$path is not declared" }
+        let field = def.fields[ix]
+        let note = s.check_arguments(field, sel, op, path, mut c)?
+        if note != "" { return move note }
+        let child_type = base_type(field.type_ref)
+        let child = s.type_id(child_type)
+        let branch = child is .Some(id) && composite(s.types[id].shape)
+        if branch && !nested { return "$path requires a selection" }
+        if !branch && nested { return "$path is a leaf field" }
+        if nested && child is .Some(id) {
+            let issue = s.selections(d, op, group, id, i + 1, at, mut c)?
+            if issue != "" { return move issue }
+        }
+    }
+    ""
+}
+
+priv fn Schema.operation(s: Schema, d: Document, id: u64, mut c: Check) -> str fails { Error } {
+    if id >= d.operations.len() { fail .Unknown }
+    let op = d.operations[id]
+    let uses = std.Set.new<str>()
+    for name in op.body.uses { let _ = uses.insert_str_view(name) }
+    for ix in op.fragments {
+        for name in d.fragments[ix].body.uses { let _ = uses.insert_str_view(name) }
+    }
+    for v in op.variables {
+        if !uses.contains_str(v.name) { return "Variables/${v.name} is unused" }
+        if s.type_count() == 0 { continue }
+        if !s.input_type(v.type_ref) { return "Variables/${v.name} has an unknown or incompatible input type" }
+        if v.default_value != "" {
+            let issue = s.checked_literal(v, op, v.default_value, "Variables/${v.name} default", mut c)?
+            if issue != "" { return move issue }
+        }
+    }
+    if s.type_count() == 0 { c.partial = true; return "" }
+    let name = s.root(op.kind)
+    let .Some(root) = s.type_id(name) else { return "Schema has no ${op.kind.label()} root" }
+    let note = s.selections(d, op, op.body, root, 0, op.body.fields.len(), mut c)?
+    if note != "" { return move note }
+    for ix in op.fragments {
+        let fragment = d.fragments[ix]
+        let .Some(target) = s.type_id(fragment.condition) else { return "Unknown fragment type ${fragment.condition}" }
+        let issue = s.selections(d, op, fragment.body, target, 0, fragment.body.fields.len(), mut c)?
+        if issue != "" { return move issue }
+    }
+    ""
+}
+
+pub fn Schema.check_operation(s: Schema, d: Document, id: u64) -> Check {
+    let c = Check {}
+    let issue = try { s.operation(d, id, mut c)? } catch { reason => reason.message() }
+    c.problem = move issue
+    move c
+}

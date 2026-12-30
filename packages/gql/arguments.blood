@@ -1,0 +1,131 @@
+/// Validate the input positions of a selected operation. GraphQL type
+/// wrappers are compared recursively, with default exceptions at the outer
+/// variable position only.
+namespace gql
+
+priv fn compatible(actual: str, expected: str, defaulted: bool) -> bool {
+    if actual == expected { return true }
+    if expected.ends_with("!") && !actual.ends_with("!") && !defaulted { return false }
+    let left = nullable(actual)
+    let right = nullable(expected)
+    if left == right { return true }
+    if left.starts_with("[") && right.starts_with("[") {
+        return compatible(left[1..left.len - 1], right[1..right.len - 1], false)
+    }
+    false
+}
+
+priv fn Parser.literal_scalar(mut p: Parser, t: str) -> bool {
+    let kind = p.kind()
+    if kind == .End { return false }
+    let tok = p.tokens[p.pos]
+    let text = p.source[tok.start..tok.end]
+    let ok = match t {
+        "String" => kind == .String
+        "Boolean" => p.sees("true") || p.sees("false")
+        "ID" => kind == .Int || kind == .String
+        "Int" => kind == .Int && (try std.json.decode<i32>(text)) is .Ok(_)
+        "Float" => (kind == .Float || kind == .Int) && (try std.json.decode<f64>(text)) is .Ok(_)
+        _ => false
+    }
+    if ok { p.pos += 1 }
+    ok
+}
+
+priv fn Schema.object_literal(s: Schema, inputs: Vec<Input>, op: Operation, mut p: Parser, path: str,
+    depth: u64, mut c: Check) -> str fails { Error } {
+    if !p.take("{") { return "$path expects an input object" }
+    let seen = std.Set.new<str>()
+    while !p.take("}") {
+        c.spend(inputs.len() + 1)?
+        let name = p.name()?
+        let .Some(ix) = input_id(inputs, name) else { return "$path contains an undeclared field" }
+        if !seen.insert_str_view(name) { return "$path contains a duplicate field" }
+        p.want(":")?
+        let field = inputs[ix]
+        let note = s.literal(field.type_ref, field.default_value != "", op, mut p, step(path, name), depth + 1, mut c)?
+        if note != "" { return move note }
+    }
+    for field in inputs {
+        if field.required() && !seen.contains_str(field.name) { return "${step(path, field.name)} is required" }
+    }
+    ""
+}
+
+priv fn Schema.literal(s: Schema, type_ref: str, has_default: bool, op: Operation,
+    mut p: Parser, path: str, depth: u64, mut c: Check) -> str fails { Error } {
+    if depth > MAX_DEPTH { fail .Limit }
+    c.spend(1)?
+    if p.take("$$") {
+        let name = p.name()?
+        c.spend(op.variables.len())?
+        let .Some(i) = input_id(op.variables, name) else { fail .Variable }
+        let v = op.variables[i]
+        let defaulted = has_default || (v.default_value != "" && v.default_value != "null")
+        if !compatible(v.type_ref, type_ref, defaulted) {
+            return "$path expects $type_ref but $name has type ${v.type_ref}"
+        }
+        return ""
+    }
+    if p.take("null") {
+        if type_ref.ends_with("!") { return "$path cannot be null" }
+        return ""
+    }
+    let t = nullable(type_ref)
+    if t.starts_with("[") {
+        let inner = t[1..t.len - 1]
+        if !p.take("[") { return s.literal(inner, false, op, mut p, path, depth + 1, mut c)? }
+        let index = 0u64
+        while !p.take("]") {
+            let note = s.literal(inner, false, op, mut p, step(path, "$index"), depth + 1, mut c)?
+            if note != "" { return move note }
+            index += 1
+        }
+        return ""
+    }
+    if builtin(t) {
+        if !p.literal_scalar(t) { return "$path expects $t" }
+        return ""
+    }
+    let .Some(id) = s.type_id(t) else { fail .Schema }
+    let def = s.types[id]
+    match def.shape {
+        .Input => s.object_literal(def.inputs, op, mut p, path, depth, mut c)?
+        .Enum => {
+            c.spend(def.members.len())?
+            if p.kind() != .Name || !contains_name(def.members, p.name()?) { return "$path expects a member of $t" }
+            ""
+        }
+        .Scalar => {
+            let unused: Vec<str> = []
+            p.value(mut unused, false, 0)?
+            c.partial = true
+            ""
+        }
+        _ => "$path expects an input type"
+    }
+}
+
+fn Schema.checked_literal(s: Schema, field: Input, op: Operation, raw: str, path: str, mut c: Check) -> str fails { Error } {
+    c.spend(raw.len / 8 + 1)?
+    let p = lex(raw)?
+    let problem = s.literal(field.type_ref, field.default_value != "", op, mut p, path, 0, mut c)?
+    if problem == "" && p.kind() != .End { fail p.invalid() }
+    move problem
+}
+
+fn Schema.check_arguments(s: Schema, field: Field, selection: Selection, op: Operation, path: str,
+    mut c: Check) -> str fails { Error } {
+    c.spend((field.args.len() + 1) * (selection.args.len() + 1))?
+    let seen = std.Set.new<str>()
+    for arg in selection.args {
+        let .Some(id) = input_id(field.args, arg.name) else { return "$path has an unknown argument" }
+        let _ = seen.insert_str_view(arg.name)
+        let note = s.checked_literal(field.args[id], op, arg.raw, step(path, arg.name), mut c)?
+        if note != "" { return move note }
+    }
+    for input in field.args {
+        if input.required() && !seen.contains_str(input.name) { return "${step(path, input.name)} is required" }
+    }
+    ""
+}
