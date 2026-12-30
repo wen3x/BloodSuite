@@ -1,0 +1,144 @@
+/// Validate a variables object without executing an operation. Paths are
+/// built from declared input names, never from a failing JSON value.
+namespace gql
+
+pub struct Check {
+    problem: str = ""
+    checked: u64 = 0
+    partial: bool = false
+    priv budget: u64 = 500_000
+}
+
+pub fn Check.ok(c: Check) -> bool { c.problem == "" }
+
+fn Check.spend(mut c: Check, cost: u64) fails { Error } {
+    if cost > c.budget { fail .Limit }
+    c.budget -= cost
+}
+
+fn step(path: str, name: str) -> str {
+    if path.len > 380 { return "$path" }
+    "$path/$name"
+}
+
+fn nullable(t: str) -> str {
+    if t.ends_with("!") { t[..t.len - 1].clone() } else { t.clone() }
+}
+
+fn input_id(fields: Vec<Input>, name: str) -> Option<u64> {
+    for i in 0..fields.len() { if fields[i].name == name { return .Some(i) } }
+    .None
+}
+
+priv fn scalar(t: str, value: std.json.Value) -> bool {
+    match t {
+        "String" => value.is_str()
+        "ID" => {
+            if value.is_str() { return true }
+            let .Number { value: n } = value else { return false }
+            !n.text.contains(".") && !n.text.contains("e") && !n.text.contains("E")
+        }
+        "Boolean" => value.is_bool()
+        "Float" => value.as_f64() is .Some(_)
+        "Int" => value.as_i64() is .Some(n) && n >= -2147483648 && n <= 2147483647
+        _ => false
+    }
+}
+
+priv fn unique_keys(value: std.json.Value, mut check: Check) -> bool fails { Error } {
+    match value {
+        .Object { keys, values } => {
+            check.spend(keys.len() + 1)?
+            let seen = std.Set.new<str>()
+            for i in 0..keys.len() {
+                if !seen.insert_str_view(keys.get(i)) || !unique_keys(values.get(i), mut check)? { return false }
+            }
+        }
+        .List { items } => {
+            check.spend(items.len() + 1)?
+            for i in 0..items.len() { if !unique_keys(items.get(i), mut check)? { return false } }
+        }
+        _ => {}
+    }
+    true
+}
+
+priv fn Schema.variables_object(s: Schema, fields: Vec<Input>, value: std.json.Value,
+    path: str, depth: u64, mut c: Check) -> str fails { Error } {
+    let .Object { keys, values } = value else { return "$path must be an object" }
+    c.spend((fields.len() + 1) * (keys.len() + 1) * 2)?
+    for field in fields {
+        if field.required() && value.get_view(field.name) is .None { return "${step(path, field.name)} is required" }
+    }
+    for i in 0..keys.len() {
+        let .Some(ix) = input_id(fields, keys.get(i)) else { return "$path contains an undeclared field" }
+        let item = fields[ix]
+        let note = s.variable(item.type_ref, values.get(i), step(path, item.name), depth + 1, mut c)?
+        if note != "" { return move note }
+    }
+    ""
+}
+
+priv fn Schema.variable(s: Schema, type_ref: str, value: std.json.Value, path: str,
+    depth: u64, mut c: Check) -> str fails { Error } {
+    if depth > 48 { fail .Limit }
+    c.spend(1)?
+    c.checked += 1
+    if value.is_null() {
+        if type_ref.ends_with("!") { return "$path cannot be null" }
+        return ""
+    }
+    let t = nullable(type_ref)
+    if t.starts_with("[") {
+        let inner = t[1..t.len - 1].clone()
+        if value is .List { items } {
+            for i in 0..items.len() {
+                let note = s.variable(inner, items.get(i), step(path, "$i"), depth + 1, mut c)?
+                if note != "" { return move note }
+            }
+            return ""
+        }
+        // GraphQL input coercion accepts one non-list value as a singleton.
+        return s.variable(inner, value, path, depth + 1, mut c)?
+    }
+    if builtin(t) {
+        if !scalar(t, value) { return "$path expects $t" }
+        return ""
+    }
+    let .Some(id) = s.type_id(t) else {
+        if s.type_count() > 0 { return "$path has an unknown type" }
+        c.partial = true
+        return ""
+    }
+    let def = s.types[id]
+    match def.shape {
+        .Scalar => { c.partial = true; "" }
+        .Enum => {
+            c.spend(def.members.len())?
+            if value.as_str_view() is .Some(text) && contains_name(def.members, text) { return "" }
+            "$path expects a member of $t"
+        }
+        .Input => s.variables_object(def.inputs, value, path, depth, mut c)?
+        _ => "$path expects an input type"
+    }
+}
+
+priv fn Schema.variable_checks(s: Schema, op: Operation, data: str, mut c: Check) -> str fails { Error } {
+    if data.len > MAX_PAYLOAD { return "Variables exceed 64 KiB" }
+    let .Ok(value) = try std.json.decode_value_bytes(data, 32) else { return "Enter valid JSON up to 32 levels deep" }
+    if !unique_keys(value, mut c)? { return "Variables contain a duplicate key" }
+    if s.type_count() == 0 { c.partial = true }
+    else {
+        for input in op.variables {
+            if !s.input_type(input.type_ref) { return "Variables/${input.name} has an unknown or incompatible input type" }
+        }
+    }
+    s.variables_object(op.variables, value, "Variables", 0, mut c)?
+}
+
+pub fn Schema.check_variables(s: Schema, op: Operation, data: str) -> Check {
+    let c = Check {}
+    let issue = try { s.variable_checks(op, data, mut c)? } catch { reason => reason.message() }
+    c.problem = move issue
+    move c
+}

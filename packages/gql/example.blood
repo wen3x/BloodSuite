@@ -1,0 +1,64 @@
+/// Minimal editable inputs. Omit optional and defaulted values so the
+/// server's defaults are not replaced by placeholders.
+namespace gql
+
+priv fn Schema.placeholder(s: Schema, raw: str, depth: u64, mut out: str) fails { Error } {
+    if depth > 24 || out.len > MAX_PAYLOAD { fail .Limit }
+    let t = nullable(raw)
+    if t.starts_with("[") { out.push("[]"); return }
+    match t {
+        "ID" => out.push("\"42\"")
+        "Int" | "Float" => out.push("1")
+        "String" => out.push("\"Example\"")
+        "Boolean" => out.push("false")
+        _ => {
+            if s.type_id(t) is .Some(id) {
+                let def = s.types[id]
+                if def.shape == .Input {
+                    s.example_fields(def.inputs, depth + 1, mut out)?
+                    return
+                }
+                if def.shape == .Enum && def.members.len() > 0 {
+                    out.push(std.json.encode(def.members[0]))
+                    return
+                }
+            }
+            out.push("null")
+        }
+    }
+}
+
+priv fn Schema.example_fields(s: Schema, inputs: Vec<Input>, depth: u64, mut out: str) fails { Error } {
+    out.push("{")
+    let first = true
+    for field in inputs {
+        if !field.required() { continue }
+        if !first { out.push(",") }
+        first = false
+        out.push("\"${field.name}\":")
+        s.placeholder(field.type_ref, depth, mut out)?
+    }
+    out.push("}")
+}
+
+pub fn Schema.example(s: Schema, op: Operation) -> str {
+    let out = ""
+    if (try s.example_fields(op.variables, 0, mut out)) is .Err(_) || out.len > MAX_PAYLOAD { return "{}" }
+    move out
+}
+
+/// Only the chosen operation, its transitive dependencies and the variable
+/// object are eligible for copying. Never include a URL, headers or extensions.
+pub fn Document.envelope(d: Document, id: u64, data: str) -> Option<str> {
+    if id >= d.operations.len() { return .None }
+    let .Some(raw) = wire.compact_json(data) else { return .None }
+    if !raw.starts_with("{") { return .None }
+    let query = d.query(id)
+    if query.len > 256 * 1024 { return .None }
+    let out = "{\"query\":"
+    out.push(std.json.encode(query))
+    let name = d.operations[id].name
+    if name != "" { out.push(",\"operationName\":\"$name\"") }
+    out.push(",\"variables\":$raw}")
+    .Some(move out)
+}

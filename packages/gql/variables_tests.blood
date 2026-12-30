@@ -1,0 +1,54 @@
+namespace gql
+
+test "required variables and nested input fields produce editable templates and safe diagnostic paths" {
+    let d = parse(r#"mutation Add($input: NewNote!, $other: Boolean = true){add(input: $input) { id }}"#)?
+    let op = d.operations[0]
+    let s = notes_schema()?
+    let example = s.example(op)
+    assert example == r#"{"input":{"title":"Example","labels":[]}}"#
+    let valid = s.check_variables(op, example)
+    assert valid.ok() && !valid.partial && valid.checked == 3
+    assert s.check_variables(op, "{}").problem == "Variables/input is required"
+    assert s.check_variables(op, r#"{"input":{"labels":[]}}"#).problem == "Variables/input/title is required"
+    assert s.check_variables(op, r#"{"input":{"title":"T","labels":["WORK","private"]}}"#).problem == "Variables/input/labels/1 expects a member of Tag"
+    assert s.check_variables(op, r#"{"input":{"title":"T","labels":[null]}}"#).problem == "Variables/input/labels/0 cannot be null"
+    assert s.check_variables(op, r#"{"input":{"title":"T","labels":"HOME"}}"#).ok()
+    assert s.check_variables(op, r#"{"input":{"title":"T","labels":"HOME","color":"red"}}"#).partial
+    assert s.check_variables(op, r#"{"input":{"title":"T","labels":[],"secret":"no"}}"#).problem == "Variables/input contains an undeclared field"
+}
+
+test "variables observe GraphQL null, default, Int, Float, ID and input coercion rules" {
+    let d = parse(r#"query A($id: ID!, $count: Int! = 1, $cost: Float, $show: Boolean, $names: [[String!]!]) { note(id: $id) { id } }"#)?
+    let op = d.operations[0]
+    let s = notes_schema()?
+    assert s.example(op) == r#"{"id":"42"}"#
+    assert s.check_variables(op, r#"{"id":1234567890123456789012,"count":-2147483648,"cost":2.5,"names":"Ada"}"#).ok()
+    assert s.check_variables(op, r#"{"id":"7","count":2147483647,"show":null,"names":[["x"]]}"#).ok()
+    for invalid in [
+        r#"{"id":1.5}"#, r#"{"id":true}"#, r#"{"id":null}"#, r#"{"id":"x","count":null}"#,
+        r#"{"id":"x","count":2147483648}"#, r#"{"id":"x","count":-2147483649}"#, r#"{"id":"x","count":1.0}"#,
+        r#"{"id":"x","show":0}"#, r#"{"id":"x","cost":"0"}"#, r#"{"id":"x","names":[null]}"#,
+        r#"{"id":"x","id":"y"}"#, r#"{"id":"x","\u0069d":"y"}"#, "null", "[]", "not-json"
+    ] { assert !s.check_variables(op, invalid).ok() }
+    let offline = Schema {}
+    assert offline.check_variables(op, s.example(op)).partial
+    assert !offline.check_variables(op, "{}").ok()
+}
+
+test "a GraphQL JSON payload preserves raw variable tokens and leaves out unrelated definitions" {
+    let d = parse("query One($$id:ID!) { note(id: $$id) { id } } query Two { secret }")?
+    let .Some(out) = d.envelope(0, "{\n  \"id\": 90071992547409931234\n}") else { assert false; return }
+    assert out == r#"{"query":"query One($id:ID!) { note(id: $id) { id } }","operationName":"One","variables":{"id":90071992547409931234}}"#
+    assert d.envelope(3, "{}") is .None && d.envelope(0, "null") is .None
+    let anonymous = parse("{ me }")?
+    assert anonymous.envelope(0, "{}") == .Some(r#"{"query":"{ me }","variables":{}}"#)
+}
+
+test "recursive required inputs and duplicate keys inside custom scalars stay bounded" {
+    let s = parse_schema("type Query { x(data: Loop): Float } input Loop { next: Loop! } scalar Color")?
+    let d = parse("query A($$data: Loop!) { x(data: $$data) } query B($$color:Color) { x }")?
+    assert s.example(d.operations[0]) == "{}"
+    assert !s.check_variables(d.operations[0], "{}").ok()
+    assert !s.check_variables(d.operations[1], r#"{"color":{"x":1,"x":2}}"#).ok()
+    assert !s.check_variables(d.operations[1], std.text.repeat(" ", MAX_PAYLOAD + 1)).ok()
+}
