@@ -1,0 +1,101 @@
+namespace desktop
+
+priv fn review_ink(p: Palette, v: api.Verdict) -> ui.Color {
+    match v {
+        .Passed => p.green
+        .Mismatch => p.accent
+        .Partial => p.amber
+        .Unmatched => p.blue
+        .Unavailable => p.dim
+    }
+}
+
+priv fn review_keys(mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    let plain = ui.Mods {}
+    v.key(.Char { ch: 106 }, ctrl, .Review(.Close))
+    v.key(.Escape, plain, .Review(.Close))
+    v.key(.Char { ch: 99 }, ui.Mods { cmd: true, shift: true }, .Review(.Copy))
+    v.key(.Char { ch: 114 }, ui.Mods { cmd: true, shift: true }, .Api(.FromHistory))
+    v.key(.Up, plain, .Review(.Select(.Up)))
+    v.key(.Down, plain, .Review(.Select(.Down)))
+    v.key(.Home, plain, .Review(.Select(.First)))
+    v.key(.End, plain, .Review(.Select(.Last)))
+}
+
+priv fn review_header(s: State, id: u64, mut v: ui.View<Msg>, p: Palette) {
+    let pos = s.archive.cursor
+    let size = s.archive.ids.len()
+    let compact = v.width() < 980.0
+    v.row("bar", ui.Box { align: .Center, h: .Fixed(58.0), gap: 10.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        button(mut v, "back", "‹  History", p, .Normal, .Review(.Close))
+        label(mut v, "title", "Contract check", p.text, 17.0, ui.FACE_SEMIBOLD)
+        v.space()
+        if pos > 0 { button(mut v, "prev", "‹", p, .Normal, .Review(.Select(.Up))) }
+        else { v.spacer("prevGap", .Fixed(31.0), .Hug) }
+        label(mut v, "index", "${pos + 1} of $size", p.dim, 13.0, ui.FACE_MONO)
+        if pos + 1 < size { button(mut v, "next", "›", p, .Normal, .Review(.Select(.Down))) }
+        else { v.spacer("nextGap", .Fixed(31.0), .Hug) }
+        v.space()
+        let caption = if s.confirm_copy == .Some(id) { "Replace draft?" } else { "To API" }
+        button(mut v, "to-api", caption, p, .Normal, .Api(.FromHistory))
+        button(mut v, "copy", if compact { "Copy result" } else { "Copy result   Ctrl Shift C" }, p, .Primary, .Review(.Copy))
+    }
+}
+
+priv fn finding_row(mut v: ui.View<Msg>, p: Palette, key: str, title: str, detail: api.Finding, compact: bool) {
+    let ink = review_ink(p, detail.verdict)
+    let style = v.style(ui.Style { bg: .Some(p.surface), radius: 8.0, border: .Some(p.line), border_w: 1.0 })
+    let pad = if compact { 13.0 } else { 20.0 }
+    v.row(key, ui.Box { align: .Center, style, gap: 15.0, pad: ui.Insets.xy(17.0, pad) }) { mut v =>
+        v.rect("indicator", ui.Box { w: .Fixed(4.0), h: .Fixed(25.0), style: v.style(ui.Style { bg: .Some(ink), radius: 2.0 }) })
+        v.text_box("part", title, .Fixed(if compact { 132.0 } else { 180.0 }), .Hug, v.style(type_style(p.text, 14.0, ui.FACE_MEDIUM)))
+        v.text_box("verdict", detail.verdict.label(), .Fixed(100.0), .Hug, v.style(type_style(ink, 13.5, ui.FACE_SEMIBOLD)))
+        let text = if detail.note == "" { "No matching operation." } else { history.clip(detail.note, 512) }
+        v.text_box("note", text, .Fill, .Hug, v.style(type_style(if detail.verdict == .Mismatch { p.text } else { p.dim }, 13.5, ui.FACE_REGULAR)))
+        if detail.checked > 0 && !compact {
+            label(mut v, "checked", if detail.checked == 1 { "1 schema" } else { "${detail.checked} schemas" }, p.dim, 12.0, ui.FACE_MONO)
+        }
+    }
+}
+
+fn review_view(s: State, r: api.Inspection, mut v: ui.View<Msg>, p: Palette) {
+    let .Some(id) = s.archive.selected else { return }
+    let .Some(spec) = s.contract.spec else { return }
+    let record = s.archive.rows[id].record
+    let compact = v.height() < 680.0 || v.width() < 980.0
+    let pad = if compact { 14.0 } else { 25.0 }
+    let width = v.width()
+    review_keys(mut v)
+    v.col("review", ui.Box { h: .Fill }) { mut v =>
+        review_header(s, id, mut v, p)
+        rule(mut v, "border", p)
+        v.scroll("body", ui.Box { h: .Fill, gap: if compact { 8.0 } else { 14.0 }, pad: ui.Insets.all(pad) }) { mut v =>
+            v.row("target", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+                label(mut v, "number", "#${id + 1}", p.dim, 15.0, ui.FACE_MONO)
+                let verb = cell_text(record.request.method, 115.0)
+                label(mut v, "verb", verb, p.blue, 16.0, ui.FACE_MONO)
+                let path = match r.operation {
+                    .Some(op) => cell_text(spec.operations[op].path, (width - 400.0) * 0.78)
+                    .None => "No matching operation"
+                }
+                label(mut v, "path", path, p.text, 17.0, ui.FACE_MONO)
+                v.space()
+                label(mut v, "verdict", r.verdict().label(), review_ink(p, r.verdict()), 17.0, ui.FACE_SEMIBOLD)
+            }
+            let document = cell_text(s.contract.name, width - 465.0)
+            label(mut v, "file", "$document    /    OpenAPI ${spec.version}    /    Recorded traffic only", p.dim, 12.5, ui.FACE_REGULAR)
+            finding_row(mut v, p, "parameters", "Path and query", r.route, compact)
+            finding_row(mut v, p, "input", "Request body", r.request, compact)
+            finding_row(mut v, p, "status", "HTTP status", r.status, compact)
+            finding_row(mut v, p, "output", "Response body", r.response, compact)
+            label(mut v, "privacy", "Copy result includes the entry number and verdicts only.", p.dim, 12.5, ui.FACE_REGULAR)
+        }
+        rule(mut v, "footerRule", p)
+        v.row("footer", ui.Box { align: .Center, h: .Fixed(37.0), pad: ui.Insets.xy(17.0, 0.0) }) { mut v =>
+            label(mut v, "help", "↑ ↓   Browse filtered history         Esc   Back to messages", p.dim, 12.5, ui.FACE_MEDIUM)
+            v.space()
+            label(mut v, "scope", "Supported rules only", p.dim, 12.5, ui.FACE_REGULAR)
+        }
+    }
+}

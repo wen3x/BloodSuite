@@ -56,6 +56,7 @@ jobs:
           export BLOODSUITE_TEST_APP="$1"
           cd ..
           timeout 90 scripts/test-contract
+          timeout 90 scripts/test-review
           timeout 90 scripts/test-proxy
           timeout 90 scripts/test-fields
       - name: Save a development snapshot

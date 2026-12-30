@@ -35,6 +35,11 @@ changes the example response. Use Ctrl+Shift+R on a matching History row
 to import its method, path and text body. Reveal query fields in History
 first if you want to include them.
 
+With an OpenAPI file open, press Ctrl+J in History to check one exchange.
+Use arrow keys to browse results. Ctrl+Shift+C copies the row number and
+outcome labels. Esc closes the check. Hidden query values are checked
+locally and excluded from the copied result.
+
 --check-contract writes a counts-only JSON report with up to 100 sample
 row numbers and result labels. Exit 0 means all supported checks passed.
 Exit 3 indicates mismatches. Exit 4 indicates incomplete or empty input.

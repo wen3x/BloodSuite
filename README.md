@@ -58,7 +58,7 @@ Open `build/bloodsuite examples/notes.yaml` or choose a local OpenAPI document w
 
 ## Check recorded traffic
 
-Use `./bloodsuite --check-contract examples/notes.yaml notes.har` to check a HAR against a local OpenAPI file. The [JSON report](docs/guides/contract-checks.md) contains counts and source row numbers without exporting request contents. No connection is opened.
+With a specification open, choose **Check** (**Ctrl+J**) in History to check the selected request and response. Use `./bloodsuite --check-contract examples/notes.yaml notes.har` to check a HAR against a local OpenAPI file. The [JSON report](docs/guides/contract-checks.md) contains counts and source row numbers without exporting request contents. No connection is opened.
 
 ## Index a local OpenAPI file
 

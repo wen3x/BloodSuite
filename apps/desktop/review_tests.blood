@@ -1,0 +1,81 @@
+namespace desktop
+
+priv fn review_fixture() -> api.Session fails { openapi.Error } {
+    let source = r#"openapi: 3.1.0
+paths:
+  /notes:
+    get:
+      parameters: [{in: query, name: n, required: true, schema: {type: integer, minimum: 1}}]
+      responses:
+        '204': {description: OK}
+"#
+    api.Session.open("notes.yaml", openapi.parse(source)?)
+}
+
+priv fn note_exchange(number: u64) -> wire.Exchange {
+    wire.Exchange {
+        request: wire.Request { method: "GET", url: "https://localhost/notes?n=$number&token=secret" }
+        response: wire.Response { status: 204 }
+    }
+}
+
+test "contract navigation respects the filtered order and leaves the API draft and masks untouched" {
+    provide { ui.WindowHost } {
+        let s = State { page: .History, contract: review_fixture()? }
+        s.contract.set_target("/notes?n=23")
+        let first = note_exchange(1)
+        let other = note_exchange(2)
+        other.request.url = "https://localhost/elsewhere"
+        s.archive = Archive.from_log("test", [move first, move other, note_exchange(0)])
+        s.archive.query = "notes"
+        s.archive.order = history.Order { column: .Number, descending: true }
+        s.archive.refresh()
+        s.archive.focus_row(0)
+        s.review_row()
+        assert s.archive.selected == .Some(2) && !s.archive.reveal
+        assert s.review is .Some(r) && r.verdict() == .Mismatch && r.route.note.starts_with("Query/n")
+        s.review_action(.Select(.Down), 0)
+        assert s.archive.selected == .Some(0) && !s.archive.request_text.contains("secret")
+        assert s.review is .Some(r) && r.verdict() == .Passed
+        s.review_action(.Close, 0)
+        assert s.review is .None && s.contract.draft.target == "/notes?n=23"
+        assert s.archive.ids.len() == 2 && s.archive.query == "notes" && !s.archive.reveal
+    }
+}
+
+test "a live review holds the current entry and closes when that entry is evicted" {
+    let s = State { page: .History, contract: review_fixture()? }
+    s.save_exchange(note_exchange(1), "")
+    s.review_row()
+    s.save_exchange(note_exchange(0), "")
+    assert s.archive.selected == .Some(0) && s.review is .Some(r) && r.verdict() == .Passed
+    for _ in 2..LAB_HISTORY_LIMIT {
+        s.archive.rows.push(history.Row.from_record(note_exchange(0)))
+    }
+    s.confirm_copy = .Some(0)
+    s.save_exchange(note_exchange(1), "")
+    assert s.review is .None && s.confirm_copy is .None && s.notice != ""
+    assert s.archive.rows.len() == LAB_HISTORY_LIMIT
+}
+
+test "Ctrl J shows the contract result in a compact workspace and Esc restores the inspectors" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed } {
+        let s = State { page: .History, contract: review_fixture()? }
+        s.archive = Archive.from_log("test", [note_exchange(0), note_exchange(1)])
+        let scene = ui.Scene.open<Msg>(512, 820.0, 560.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let workspace = ui.key("workspace")
+        let .Some(check) = scene.rect_of(workspace.child("history").child("pager").child("check")) else { assert false; return }
+        assert check.x > 0.0 && check.x + check.w < 805.0
+        scene.input_with(mut s, .Key { key: .Char { ch: 106 }, mods: ui.Mods { cmd: true } }, draw,
+            |mut state, move msg, move cmds| { update(mut state, move msg, move cmds, 0) })
+        assert s.review is .Some(r) && r.verdict() == .Mismatch
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let .Some(copy) = scene.rect_of(workspace.child("review").child("bar").child("copy")) else { assert false; return }
+        assert copy.x + copy.w <= 820.0 && copy.w > 75.0
+        scene.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw,
+            |mut state, move msg, move cmds| { update(mut state, move msg, move cmds, 0) })
+        assert s.review is .None && s.page == .History && s.archive.selected == .Some(0)
+    }
+}

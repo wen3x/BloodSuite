@@ -19,7 +19,9 @@ To try the selected path with your own local development server, choose [Proxy](
 
 ## Use a request from History
 
-Open the API and a HAR in either order. Select a History row and choose **To API** or press **Ctrl+Shift+R**. The app matches the HTTP method and path, preferring a literal path over a template. It ignores the original server and headers. Query parameters are omitted while **Mask fields** is in effect. Use **Reveal fields** before transferring to include the query. A second action confirms replacement of an existing edited draft. Unmatched operations and invalid bodies leave existing drafts intact.
+Open the API and a HAR in either order. Use **Ctrl+J** in History to [check both sides of a recorded exchange](contract-checks.md#review-one-exchange) without modifying the current API draft.
+
+Select a History row and choose **To API** or press **Ctrl+Shift+R**. The app matches the HTTP method and path, preferring a literal path over a template. It ignores the original server and headers. Query parameters are omitted while **Mask fields** is in effect. Use **Reveal fields** before transferring to include the query. A second action confirms replacement of an existing edited draft. Unmatched operations and invalid bodies leave existing drafts intact.
 
 Review paths, query values, examples and bodies before copying. They can contain private information. No credentials are required. The offline workspace never calls a URL in the specification or the archive.
 

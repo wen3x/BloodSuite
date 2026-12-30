@@ -1,0 +1,47 @@
+/// Only recompute the comparison when an explicit review or navigation
+/// action selects a record. Retain the current History filter and sort order.
+namespace desktop
+
+@derive(Copy)
+enum ReviewAction {
+    Open
+    Close
+    Select(Travel)
+    Copy
+}
+
+fn State.review_row(mut s: State) {
+    s.review = .None
+    if s.page != .History { return }
+    let .Some(spec) = s.contract.spec else { s.notice = "Open an OpenAPI file first"; return }
+    let .Some(id) = s.archive.selected else { return }
+    if id >= s.archive.rows.len() { return }
+    let result = api.inspect(spec, s.archive.rows[id].record)
+    s.review = .Some(move result)
+}
+
+fn State.review_action(mut s: State, action: ReviewAction, host: u64) needs { ui.WindowHost } {
+    match action {
+        .Open => s.review_row()
+        .Close => s.review = .None
+        .Copy => {
+            if s.review is .Some(report) && s.archive.selected is .Some(id) {
+                s.notice = copy_status(host, report.summary(id + 1))
+            }
+        }
+        .Select(direction) => {
+            if s.review is .None || s.archive.ids.len() == 0 { return }
+            let last = s.archive.ids.len() - 1
+            let pos = match direction {
+                .First => 0u64
+                .Last => last
+                .Up | .PageUp => s.archive.cursor.saturating_sub(1)
+                .Down | .PageDown => s.archive.cursor + 1
+            }
+            if pos <= last && pos != s.archive.cursor {
+                s.archive.focus_row(pos)
+                s.review_row()
+            }
+        }
+    }
+}

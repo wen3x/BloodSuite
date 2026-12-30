@@ -9,6 +9,7 @@ enum Msg {
     Repeat(RepeatAction)
     Feed(FeedAction)
     Api(ApiAction)
+    Review(ReviewAction)
     Value(ValueAction)
     FeedExample
     FeedSwitch
@@ -76,6 +77,7 @@ struct State {
     confirm_tab: Option<u64> = .None
     repeat_mode: history.ViewMode = .Pretty
     contract: api.Session = api.Session.empty()
+    review: Option<api.Inspection> = .None
     replace_input: str = ""
     confirm_copy: Option<u64> = .None
     confirm_close: bool = false
@@ -94,6 +96,7 @@ struct State {
 
 fn State.go(mut s: State, page: Page) {
     s.values = .None
+    s.review = .None
     if page == .Streams { s.archive.open_feed(s.page == .History) }
     s.replace_input = ""
     s.confirm_copy = .None
@@ -185,6 +188,7 @@ fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui
         }
         .FeedSwitch => { let other = !s.showing_lab; s.show_lab(other); s.archive.open_feed(false) }
         .Value(action) => s.value_action(move action, mut cmds)
+        .Review(action) => s.review_action(action, host)
         .Api(action) => s.api_action(move action, host, mut cmds)
         .Feed(action) => s.feed_action(move action, host, mut cmds)
         .Repeat(action) => s.repeat_action(move action, host, mut cmds)

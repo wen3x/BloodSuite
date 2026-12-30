@@ -2,6 +2,17 @@
 
 BloodSuite can check an existing HAR against a local OpenAPI 3 specification. This works offline. It compares all HTTP and HTTPS records by method and path, ignoring the authority, user information and fragment. If several services share routes, use an archive from the service that owns the specification.
 
+## Review one exchange
+
+1. Open a local OpenAPI file and a HAR in either order with **Ctrl+O**. You can also use the History of your local Proxy session.
+2. In **History** (**Ctrl+2**), select a record. Choose **Check** or press **Ctrl+J**. The four results below identify the failing part, including a field path when available.
+3. Use **↑**, **↓**, **Home** and **End** to browse the current filter and sort order. The number after `#` identifies the source row. New Proxy traffic leaves the review in place until the selected record ages out of the local log.
+4. **Copy result** (**Ctrl+Shift+C**) copies one JSON object with the source row number and outcome labels. **Esc** returns to the messages. **To API** (**Ctrl+Shift+R**) opens a matching request for [offline editing](api.md).
+
+![A request includes a read-only ID and the response omits a required ID](../images/contract-check.png)
+
+The check reads recorded query values in memory even while they are hidden. The editor only imports them if you reveal fields first. Diagnostics on screen can include schema field names. The copied result excludes these details. A request cancelled in Proxy or a locally generated error supplies no server status or response evidence.
+
 ## Check a complete file
 
 Run the following command from the extracted archive with your own HAR.

@@ -171,6 +171,10 @@ priv fn inspector(mut v: ui.View<Msg>, p: Palette, a: Archive, side: history.Sid
 }
 
 fn history_view(s: State, mut v: ui.View<Msg>, p: Palette) {
+    if s.review is .Some(report) {
+        review_view(s, report, mut v, p)
+        return
+    }
     let a = s.archive
     if a.name == "" {
         v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 15.0 }) { mut v =>
@@ -189,6 +193,7 @@ fn history_view(s: State, mut v: ui.View<Msg>, p: Palette) {
     v.key(.Char { ch: 114 }, ui.Mods { cmd: true }, .Repeat(.FromArchive))
     if s.contract.spec is .Some(_) {
         v.key(.Char { ch: 114 }, ui.Mods { cmd: true, shift: true }, .Api(.FromHistory))
+        v.key(.Char { ch: 106 }, ui.Mods { cmd: true }, .Review(.Open))
     }
     let total = a.ids.len()
     let first = a.start(size)
@@ -231,6 +236,7 @@ fn history_view(s: State, mut v: ui.View<Msg>, p: Palette) {
                     button(mut v, "repeat", if width < 1000.0 { "Repeat" } else { "Repeater  Ctrl R" }, p, .Normal, .Repeat(.FromArchive))
                 }
                 if s.contract.spec is .Some(_) {
+                    button(mut v, "check", if width < 1070.0 { "Check" } else { "Check  Ctrl J" }, p, .Normal, .Review(.Open))
                     let caption = if s.confirm_copy == .Some(id) { "Replace?" } else { "To API" }
                     button(mut v, "to-api", caption, p, .Normal, .Api(.FromHistory))
                 }

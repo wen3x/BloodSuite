@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Check filtered History navigation and parity between GUI and CLI summaries."""
+import json
+from pathlib import Path
+import tempfile
+import time
+
+from contract_support import examples, write_har
+from x11_support import application, isolate, require, run
+
+
+def inspect(window, archive):
+    def result():
+        window.key('ctrl+shift+c')
+        text = run('xclip', '-selection', 'clipboard', '-o')
+        if any(value in text for value in ('private', 'title', 'example.test', 'notes', 'Query/')):
+            raise AssertionError('The copied result contained application data')
+        return json.loads(text)
+
+    window.key('ctrl+o')
+    window.type_text(str(archive))
+    window.key('Return')
+    time.sleep(0.9)
+    window.key('ctrl+j')
+    report = result()
+    require(report['entry'], 1)
+    require(report['outcome'], 'passed')
+    window.key('Down')
+    report = result()
+    require(report['entry'], 2)
+    require((report['parameters'], report['request'], report['response']), ('passed', 'mismatch', 'mismatch'))
+    window.key('End')
+    require(result()['outcome'], 'unmatched')
+    window.key('Up')
+    require(result()['outcome'], 'partial')
+    print('Checked navigation, both body diagnostics and sanitized clipboard')
+
+    window.key('Escape')
+    window.resize(820, 560)
+    window.key('ctrl+f')
+    window.type_text('GET')
+    window.key('Escape')
+    window.key('Home')
+    window.key('ctrl+j')
+    report = result()
+    require((report['entry'], report['parameters']), (3, 'mismatch'))
+    window.key('Down')
+    report = result()
+    require((report['entry'], report['status']), (4, 'mismatch'))
+    window.key('ctrl+shift+r')
+    request = window.copy(490, 361)
+    require(request.splitlines()[0], 'GET /notes/42 HTTP/1.1')
+    print('Checked compact filtered review and transfer back to the API editor')
+
+
+if __name__ == '__main__':
+    isolate(__file__)
+    with tempfile.TemporaryDirectory(prefix='bloodsuite-review-') as name:
+        archive = Path(name) / 'history.har'
+        write_har(archive, examples())
+        with application('examples/notes.yaml') as app:
+            inspect(app, archive)
