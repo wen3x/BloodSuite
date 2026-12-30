@@ -48,6 +48,8 @@ pub struct Report {
     priv samples: Vec<Sample> = []
 }
 
+pub fn Report.new() -> Report { Report {} }
+
 pub fn Report.add(mut report: Report, r: Inspection) {
     report.entries += 1
     match r.verdict() {

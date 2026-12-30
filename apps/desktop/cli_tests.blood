@@ -19,3 +19,17 @@ test "API check reports operation counts without disclosing paths or example val
         assert check_api("private.json", "") is .Err(reason) && !reason.contains("private")
     }
 }
+
+test "the contract report checks all rows and discards results on a malformed tail" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.write_text("contract.yaml", "openapi: 3.1.0\npaths: { /private: { get: { responses: { '204': {description: OK} } } } }")?
+        let prefix = r#"{"log":{"entries":[{"request":{"method":"GET","url":"https://localhost/private?token=hidden"},"response":{"status":204}},{"request":{"method":"GET","url":"https://localhost/private"},"response":{"status":200}}]"#
+        std.sys.write_text("test.har", "$prefix}}")?
+        let .Ok(report) = check_contract("contract.yaml", "test.har") else { assert false; return }
+        assert report.passed == 1 && report.mismatch == 1 && report.entries == 2 && report.exit_code() == 3
+        assert !report.summary().contains("hidden") && !report.summary().contains("private")
+        std.sys.write_text("test.har", "$prefix}} trailing")?
+        assert check_contract("contract.yaml", "test.har") is .Err(reason) && !reason.contains("hidden")
+        assert check_contract("private.yaml", "test.har") is .Err(issue) && !issue.contains("private")
+    }
+}

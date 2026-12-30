@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Check offline reports, row numbers, exit codes and redaction without a display."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+from contract_support import examples, write_har
+from x11_support import APP, ROOT, require
+
+
+def exercise(directory):
+    archive = directory / 'private-input.har'
+    spec = ROOT / 'examples/notes.yaml'
+
+    def check(code, *paths):
+        result = subprocess.run([APP, '--check-contract', *paths], capture_output=True, timeout=30)
+        require(result.returncode, code)
+        for marker in (b'private', b'SENSITIVE', b'/notes', b'Cookie', b'limit', b'title', b'Body/'):
+            if marker in result.stdout + result.stderr:
+                raise AssertionError('The report disclosed raw data or a diagnostic')
+        if code in (1, 2):
+            require(result.stdout, b'')
+            if not result.stderr:
+                raise AssertionError('Missing error message')
+            return None
+        require(result.stderr, b'')
+        return json.loads(result.stdout)
+
+    good, bad, query, status, missing, unknown = examples()
+    write_har(archive, [good, bad, query, status, missing, unknown])
+    mixed = check(3, spec, archive)
+    require(mixed['entries'], 6)
+    require(mixed['passed'], 1)
+    require(mixed['mismatch'], 3)
+    require(mixed['partial'], 1)
+    require(mixed['unmatched'], 1)
+    require(mixed['truncated'], False)
+    rows = mixed['samples']
+    require([s['entry'] for s in rows], [2, 3, 4, 5, 6])
+    require((rows[0]['request'], rows[0]['response']), ('mismatch', 'mismatch'))
+    require(rows[1]['parameters'], 'mismatch')
+    require(rows[2]['status'], 'mismatch')
+    require(rows[3]['response'], 'unavailable')
+    require(check(3, spec, archive), mixed)
+    print('Compared request, parameters, status and response without exporting raw metadata')
+
+    write_har(archive, [good])
+    require(check(0, spec, archive)['samples'], [])
+    write_har(archive, [])
+    require(check(4, spec, archive)['entries'], 0)
+    write_har(archive, [missing, unknown])
+    require(check(4, spec, archive)['partial'], 1)
+    write_har(archive, [bad] * 101)
+    large = check(3, spec, archive)
+    require((large['mismatch'], len(large['samples']), large['truncated']), (101, 100, True))
+    archive.write_text(archive.read_text() + ' SENSITIVE')
+    check(1, spec, archive)
+    check(1, directory / 'private.yaml', archive)
+    check(2, spec)
+    check(2, spec, archive, 'private-extra')
+    print('Verified bounded samples, incomplete evidence, empty input and late input failure')
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory(prefix='bloodsuite-contract-') as name:
+        exercise(Path(name))

@@ -56,6 +56,10 @@ Use **Ctrl+H** for [HTTP/2 in Repeater](docs/guides/http2.md). Send a request an
 
 Open `build/bloodsuite examples/notes.yaml` or choose a local OpenAPI document with **Ctrl+O**. Press **Ctrl+7** to return to the [API workspace](docs/guides/api.md). Edit a request, choose an example response and press **Ctrl+Enter** to check it locally. **Ctrl+Shift+R** on a matching History row copies its request into an API draft. The original archive stays open.
 
+## Check recorded traffic
+
+Use `./bloodsuite --check-contract examples/notes.yaml notes.har` to check a HAR against a local OpenAPI file. The [JSON report](docs/guides/contract-checks.md) contains counts and source row numbers without exporting request contents. No connection is opened.
+
 ## Index a local OpenAPI file
 
 Run `build/bloodsuite --check-api examples/notes.yaml [FILTER]` with the [Notes example](examples/notes.yaml) or a local OpenAPI 3.0, 3.1 or 3.2 YAML or JSON file up to 8 MiB. The optional filter searches methods, paths, summaries and operation IDs. The command returns operation and match counts with timings, without reporting the document's contents. It checks indexing only. Operation-specific details such as schemas and examples are resolved on demand. No URLs are opened.

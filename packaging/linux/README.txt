@@ -7,6 +7,7 @@ Extract the complete archive. In the extracted directory run
   ./bloodsuite path/to/archive.har
   ./bloodsuite examples/notes.yaml
   ./bloodsuite --check-api examples/notes.yaml
+  ./bloodsuite --check-contract examples/notes.yaml path/to/notes.har
 
 No installer, elevated privileges or Blood compiler required. This build
 targets Debian 13 or a compatible x86-64 system with X11 or Wayland, a
@@ -33,6 +34,11 @@ YAML or JSON, select an operation and press Ctrl+Enter. Ctrl+Page Down
 changes the example response. Use Ctrl+Shift+R on a matching History row
 to import its method, path and text body. Reveal query fields in History
 first if you want to include them.
+
+--check-contract writes a counts-only JSON report with up to 100 sample
+row numbers and result labels. Exit 0 means all supported checks passed.
+Exit 3 indicates mismatches. Exit 4 indicates incomplete or empty input.
+Exit 1 is an error and exit 2 indicates incorrect arguments.
 
 Ctrl+E opens JSON fields in Proxy, Repeater and API. Ctrl+F finds a path.
 Ctrl+Enter applies changes to the draft. Esc discards them. Sending or

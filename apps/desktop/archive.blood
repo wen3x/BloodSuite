@@ -94,27 +94,30 @@ fn load_monitored(path: str, checkpoint: |u64| -> bool) -> Result<Archive, str> 
     let name = std.path.file_name(path) ?? "Imported HAR"
     if !checkpoint(0) { return .Err("Import cancelled") }
     let staged = Archive { name: move name }
-    try {
-        har.visit(data.view_of(), |move record| {
-            let count = staged.rows.len()
-            if count % 128 == 0 && !checkpoint(count) {
-                false
-            } else {
-                staged.ids.push(count)
-                staged.rows.push(history.Row.from_record(move record))
-                true
-            }
-        })?
-    } catch {
-        har.ImportError.Cancelled => return .Err("Import cancelled")
-        har.ImportError.InvalidLog => return .Err("Expected a HAR 1.2 log with an entries array.")
-        har.ImportError.InvalidEntry(n) => return .Err("Entry $n has invalid or missing HTTP fields.")
-        har.ImportError.TooManyEntries => return .Err("This archive exceeds 100,000 requests.")
-        har.ImportError.TooManyHeaders => return .Err("This archive exceeds 500,000 headers.")
-        har.ImportError.TooManyEvents => return .Err("Stream history exceeds 100,000 messages or 64 MiB of text.")
-        har.ImportError.TooLarge => return .Err("This archive exceeds 64 MiB.")
-    }
+    let completed = try har.visit(data.view_of(), |move record| {
+        let count = staged.rows.len()
+        if count % 128 == 0 && !checkpoint(count) {
+            false
+        } else {
+            staged.ids.push(count)
+            staged.rows.push(history.Row.from_record(move record))
+            true
+        }
+    })
+    if completed is .Err(reason) { return .Err(import_message(reason)) }
     if !checkpoint(staged.rows.len()) { return .Err("Import cancelled") }
     staged.focus_row(0)
     .Ok(move staged)
+}
+
+fn import_message(reason: har.ImportError) -> str {
+    match reason {
+        .Cancelled => "Import cancelled"
+        .InvalidLog => "Expected a HAR 1.2 log with an entries array."
+        .InvalidEntry(n) => "Entry $n has invalid or missing HTTP fields."
+        .TooManyEntries => "This archive exceeds 100,000 requests."
+        .TooManyHeaders => "This archive exceeds 500,000 headers."
+        .TooManyEvents => "Stream history exceeds 100,000 messages or 64 MiB of text."
+        .TooLarge => "This archive exceeds 64 MiB."
+    }
 }
