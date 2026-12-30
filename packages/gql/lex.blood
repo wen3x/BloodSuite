@@ -20,6 +20,7 @@ pub enum Error {
     Fragment
     Variable
     Unsupported
+    Schema
     Unknown
 }
 
@@ -34,6 +35,7 @@ pub fn Error.message(e: Error) -> str {
         .Fragment => "Unknown or cyclic GraphQL fragment."
         .Variable => "The operation uses an undeclared variable."
         .Unsupported => "Unsupported GraphQL definition."
+        .Schema => "Unknown or incompatible GraphQL type or root operation."
         .Unknown => "Select a GraphQL operation."
     }
 }

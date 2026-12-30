@@ -1,0 +1,235 @@
+/// An index over a single SDL document. Resolve type names only after all
+/// definitions have been read so forward and recursive references work.
+namespace gql
+
+@derive(Copy, Eq)
+enum Shape { Object, Interface, Union, Scalar, Enum, Input }
+
+struct Field {
+    name: str
+    args: Vec<Input> = []
+    type_ref: str
+}
+
+struct Definition {
+    shape: Shape
+    name: str
+    fields: Vec<Field> = []
+    inputs: Vec<Input> = []
+    members: Vec<str> = []
+}
+
+pub struct Schema {
+    priv types: Vec<Definition> = []
+    priv names: std.Map<str, u64> = std.Map.new<str, u64>()
+    priv query: str = "Query"
+    priv mutation: str = "Mutation"
+    priv subscription: str = "Subscription"
+}
+
+pub fn Schema.type_count(s: Schema) -> u64 { s.types.len() }
+
+pub fn Schema.root(s: Schema, kind: Method) -> str {
+    match kind {
+        .Query => s.query.clone()
+        .Mutation => s.mutation.clone()
+        .Subscription => s.subscription.clone()
+    }
+}
+
+fn base_type(t: str) -> str {
+    let bytes: [u8] = t
+    let start = 0u64
+    let end = bytes.len
+    while start < end && bytes[start] == '[' { start += 1 }
+    while end > start && (bytes[end - 1] == '!' || bytes[end - 1] == ']') { end -= 1 }
+    t[start..end].clone()
+}
+
+fn builtin(t: str) -> bool {
+    t == "String" || t == "Int" || t == "ID" || t == "Boolean" || t == "Float"
+}
+
+fn composite(k: Shape) -> bool { k == .Object || k == .Interface || k == .Union }
+
+fn Schema.type_id(s: Schema, name: str) -> Option<u64> { s.names.lookup_str(name) }
+
+fn Schema.input_type(s: Schema, type_ref: str) -> bool {
+    let name = base_type(type_ref)
+    if builtin(name) { return true }
+    let .Some(id) = s.type_id(name) else { return false }
+    !composite(s.types[id].shape)
+}
+
+priv fn Parser.description(mut p: Parser) {
+    if p.kind() == .String { p.pos += 1 }
+}
+
+priv fn Parser.members(mut p: Parser, delim: str, mut names: Vec<str>) fails { Error } {
+    let _ = p.take(delim)
+    loop {
+        if names.len() >= 256 { fail .Limit }
+        let offset = p.at()
+        let name = p.name()?
+        if contains_name(names, name) { fail .Duplicate { offset } }
+        names.push(move name)
+        if !p.take(delim) { break }
+    }
+}
+
+priv fn Parser.inputs(mut p: Parser, end: str) -> Vec<Input> fails { Error } {
+    let fields: Vec<Input> = []
+    if p.sees(end) { fail p.invalid() }
+    while !p.take(end) {
+        p.description()
+        p.input(mut fields)?
+    }
+    move fields
+}
+
+priv fn Parser.roots(mut p: Parser, mut s: Schema) fails { Error } {
+    p.constant_directives()?
+    p.want("{")?
+    s.query = ""
+    s.mutation = ""
+    s.subscription = ""
+    while !p.take("}") {
+        let offset = p.at()
+        let role = p.name()?
+        p.want(":")?
+        let name = p.name()?
+        if role == "query" {
+            if s.query != "" { fail .Duplicate { offset } }
+            s.query = move name
+        } else if role == "mutation" {
+            if s.mutation != "" { fail .Duplicate { offset } }
+            s.mutation = move name
+        } else if role == "subscription" {
+            if s.subscription != "" { fail .Duplicate { offset } }
+            s.subscription = move name
+        } else { fail .Syntax { offset } }
+    }
+}
+
+priv fn Parser.definition(mut p: Parser) -> Definition fails { Error } {
+    let shape = match p.name()? {
+        "type" => Shape.Object
+        "interface" => Shape.Interface
+        "input" => Shape.Input
+        "enum" => Shape.Enum
+        "union" => Shape.Union
+        "scalar" => Shape.Scalar
+        _ => fail .Unsupported
+    }
+    let def = Definition { shape, name: p.name()? }
+    if (shape == .Object || shape == .Interface) && p.take("implements") {
+        p.members("&", mut def.members)?
+    }
+    p.constant_directives()?
+    if shape == .Scalar { return move def }
+    if shape == .Union {
+        p.want("=")?
+        p.members("|", mut def.members)?
+        return move def
+    }
+    p.want("{")?
+    if shape == .Input {
+        def.inputs = p.inputs("}")?
+        return move def
+    }
+    if p.sees("}") { fail p.invalid() }
+    let seen = std.Set.new<str>()
+    while !p.take("}") {
+        if def.fields.len() >= 1024 || def.members.len() >= 1024 { fail .Limit }
+        p.description()
+        let offset = p.at()
+        let name = p.name()?
+        if !seen.insert_str_view(name) { fail .Duplicate { offset } }
+        if shape == .Enum {
+            if name == "true" || name == "false" || name == "null" { fail .Syntax { offset } }
+            def.members.push(move name)
+        } else {
+            let args: Vec<Input> = []
+            if p.take("(") { args = p.inputs(")")? }
+            p.want(":")?
+            let type_ref = p.type_ref(0)?
+            def.fields.push(Field { name: move name, args: move args, type_ref: move type_ref })
+        }
+        p.constant_directives()?
+    }
+    move def
+}
+
+priv fn Schema.resolve(s: Schema, explicit: bool) fails { Error } {
+    if s.query == "" { fail .Schema }
+    for role in [Method.Query, Method.Mutation, Method.Subscription] {
+        let name = s.root(role)
+        if name == "" { continue }
+        let .Some(id) = s.type_id(name) else {
+            if explicit || role == .Query { fail .Schema }
+            continue
+        }
+        if s.types[id].shape != .Object { fail .Schema }
+    }
+    for def in s.types {
+        if def.shape != .Enum {
+            let required = if def.shape == .Union { Shape.Object } else { Shape.Interface }
+            for member in def.members {
+                let .Some(id) = s.type_id(member) else { fail .Schema }
+                if s.types[id].shape != required { fail .Schema }
+            }
+        }
+        for item in def.inputs { if !s.input_type(item.type_ref) { fail .Schema } }
+        for field in def.fields {
+            for arg in field.args { if !s.input_type(arg.type_ref) { fail .Schema } }
+            let name = base_type(field.type_ref)
+            if builtin(name) { continue }
+            let .Some(id) = s.type_id(name) else { fail .Schema }
+            if s.types[id].shape == .Input { fail .Schema }
+        }
+    }
+}
+
+/// A type-system definition starts an SDL file. A syntax error in a query
+/// never silently replaces the active schema.
+pub fn is_schema(text: str) -> bool fails { Error } {
+    let p = lex(text)?
+    p.description()
+    if p.kind() != .Name { return false }
+    match p.name()? {
+        "schema" | "scalar" | "type" | "interface" | "union" | "enum" | "input" | "directive" | "extend" => true
+        _ => false
+    }
+}
+
+pub fn parse_schema(text: str) -> Schema fails { Error } {
+    let p = lex(text)?
+    let s = Schema {}
+    let explicit = false
+    while p.kind() != .End {
+        p.description()
+        let offset = p.at()
+        if p.take("schema") {
+            if explicit { fail .Duplicate { offset } }
+            explicit = true
+            p.roots(mut s)?
+        } else if p.take("directive") {
+            p.want("@")?
+            let _ = p.name()?
+            if p.take("(") { let _ = p.inputs(")")? }
+            let _ = p.take("repeatable")
+            p.want("on")?
+            let locations: Vec<str> = []
+            p.members("|", mut locations)?
+        } else {
+            if s.types.len() >= 4096 { fail .Limit }
+            let def = p.definition()?
+            if s.names.contains_str(def.name) { fail .Duplicate { offset } }
+            if def.name.starts_with("__") || (builtin(def.name) && def.shape != .Scalar) { fail .Schema }
+            s.names.insert_str_view(def.name, s.types.len())
+            s.types.push(move def)
+        }
+    }
+    s.resolve(explicit)?
+    move s
+}

@@ -1,0 +1,38 @@
+"""A small offline Notes API."""
+type Query {
+  note(id: ID!): Note
+  notes(filter: NoteFilter, limit: Int = 10): [Note!]!
+}
+
+type Mutation {
+  createNote(input: NewNote!): Note!
+}
+
+type Subscription {
+  noteChanged(id: ID!): Note!
+}
+
+type Note {
+  id: ID!
+  title: String!
+  pinned: Boolean!
+  labels: [Label!]!
+}
+
+input NewNote {
+  title: String!
+  pinned: Boolean = false
+  labels: [Label!]
+}
+
+input NoteFilter {
+  text: String
+  pinned: Boolean
+  label: Label
+}
+
+enum Label {
+  WORK
+  HOME
+  TRAVEL
+}

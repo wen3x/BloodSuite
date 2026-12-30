@@ -1,0 +1,62 @@
+namespace gql
+
+fn notes_schema() -> Schema fails { Error } {
+    parse_schema(r#"
+        type Query { note(id: ID!): Note, notes(filter: Filter, labels: [Tag!], limit: Int = 10): [Note!]! }
+        type Mutation { add(input: NewNote!): Note! }
+        type Subscription { changed: Note! }
+        type Note { id: ID!, title: String!, tag: Tag! }
+        input Filter { text: String, pinned: Boolean = false, except: Filter }
+        input NewNote { title: String!, labels: [Tag!]!, score: Float, color: Color }
+        enum Tag { WORK HOME }
+        scalar Color
+    "#)?
+}
+
+test "index a GraphQL SDL file with descriptions, directives, interfaces and explicit roots" {
+    let source = r#"
+        "A schema"
+        schema { query: Root mutation: Change }
+        directive @cache(ttl: Int = 30) repeatable on FIELD_DEFINITION | FIELD
+        type Root { search(q: String!): [Hit!]! @cache }
+        union Hit = | User | Note
+        interface Node { id: ID! }
+        type User implements Node { id: ID! }
+        type Note implements & Node { id: ID! title: String }
+        type Change { submit(user: Input!): Boolean! }
+        input Input { "Username" login: String! }
+    "#
+    assert is_schema(source)? && !is_schema("# comment\nquery List { notes }")?
+    assert !is_schema("{ notes }")?
+    let s = parse_schema(source)?
+    assert s.type_count() == 7 && s.root(.Query) == "Root"
+    assert s.root(.Mutation) == "Change" && s.root(.Subscription) == ""
+    let .Some(id) = s.type_id("Root") else { assert false; return }
+    let field = s.types[id].fields[0]
+    assert field.type_ref == "[Hit!]!" && field.args[0].name == "q" && field.args[0].required()
+    assert base_type("[[String!]!]!") == "String"
+    assert s.input_type("[Input!]!") && !s.input_type("User")
+}
+
+test "schema references distinguish recursive inputs, output types and enum values" {
+    let s = notes_schema()?
+    assert s.type_count() == 8 && s.input_type("Tag") && s.input_type("Filter")
+    assert s.input_type("[ID!]!") && s.input_type("Color") && !s.input_type("Unknown")
+    let .Some(id) = s.type_id("Tag") else { assert false; return }
+    assert contains_name(s.types[id].members, "WORK")
+    assert s.types[0].fields[1].args[2].default_value == "10"
+}
+
+test "ambiguous or unresolved SDL references fail without starting a partial session" {
+    for source in [
+        "", "type Root { ok: Boolean }", "type Query { x: Missing }",
+        "type Query { x: In } input In { name: String }",
+        "type Query { x(k: Query): String }", "type Query { x: Int x: String }",
+        "type Query { x: Boolean } type Query { y: Int }",
+        "schema { query: Query query: Query } type Query { x: String }",
+        "schema { query: Query mutation: Missing } type Query { x: Boolean }",
+        "type Query { x: Tag } enum Tag { A B B }", "type Query { x: Tag } enum Tag { null }",
+        "type Query { x(a:Int, a:String): Int }", "type Query { }",
+        "type Query { x: Int } union Bad = Query | Unknown", "type Query { x: Int } extend type T { a: Int }"
+    ] { assert (try parse_schema(source)) is .Err(_) }
+}
