@@ -214,6 +214,10 @@ fn runtime(mut state: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64, 
     match move msg {
         .Lab(action) => {
             state.control_lab(move action, bridge, host, mut cmds)
+            if state.values is .Some(e) && e.page == .Intercept &&
+                (e.id != state.browser.ticket || state.browser.sending || state.browser.phase != .Ready) {
+                state.values = .None
+            }
             move cmds
         }
         other => update_imports(mut state, move other, move cmds, host, jobs)

@@ -85,6 +85,7 @@ priv fn repeat_request(t: repeater.Tab, mut v: ui.View<Msg>, p: Palette, compact
     v.row("bodyLabel", ui.Box { align: .Center }) { mut v =>
         label(mut v, "label", "JSON body", p.dim, 13.0, ui.FACE_MEDIUM)
         v.space()
+        if d.body != "" { value_link(mut v, p); v.spacer("gap", .Fixed(12.0), .Hug) }
         label(mut v, "bytes", "${d.body.len} bytes", p.dim, 12.0, ui.FACE_MONO)
     }
     field(mut v, "body", "No body", d.body, p, |move text| { Msg.Repeat(.Body(move text)) })

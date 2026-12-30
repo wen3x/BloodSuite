@@ -98,7 +98,11 @@ priv fn edit_paused(b: BrowserLab, mut v: ui.View<Msg>, p: Palette) {
         }
     }
     field(mut v, "target", if b.endpoint is .Some(_) { "Endpoint path and query" } else { "Store API path" }, b.edit.target, p, |move text| { Msg.Lab(.Target(move text)) })
-    label(mut v, "bodyLabel", "JSON body", p.dim, 13.0, ui.FACE_MEDIUM)
+    v.row("bodyLabel", ui.Box { align: .Center }) { mut v =>
+        label(mut v, "name", "JSON body", p.dim, 13.0, ui.FACE_MEDIUM)
+        v.space()
+        if b.edit.body != "" { value_link(mut v, p) }
+    }
     field(mut v, "body", "No body", b.edit.body, p, |move text| { Msg.Lab(.Body(move text)) })
     if invalid != "" { label(mut v, "invalid", invalid, p.amber, 12.0, ui.FACE_MEDIUM) }
     else if b.problem != "" { label(mut v, "problem", b.problem, p.accent, 12.0, ui.FACE_MEDIUM) }

@@ -1,0 +1,135 @@
+namespace desktop
+
+/// Keep the action on the label baseline so the body and primary controls
+/// stay in place when a previously empty draft acquires a value.
+fn value_link(mut v: ui.View<Msg>, p: Palette) {
+    let hover = v.style(ui.Style { hover_bg: .Some(p.raised), radius: 4.0 })
+    v.row("fields", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 0.0), style: hover }) { mut v =>
+        label(mut v, "text", "Fields   Ctrl E", p.blue, 12.5, ui.FACE_MEDIUM)
+    }
+    v.on_click(.Value(.Open))
+}
+
+priv fn field_path(item: wire.JsonField) -> str {
+    if item.pointer == "" { "Root value" } else { item.pointer.clone() }
+}
+
+priv fn value_row(e: Values, mut v: ui.View<Msg>, p: Palette, pos: u64, width: f32) {
+    let id = e.ids[pos]
+    let selected = e.pos == pos
+    let row = v.style(ui.Style {
+        bg: .Some(if selected { p.tint } else { p.base })
+        hover_bg: .Some(if selected { p.tint } else { p.raised })
+    })
+    let raw = if selected { e.input.clone() } else { e.fields.value(id) }
+    v.row_ix(pos, ui.Box { h: .Fixed(52.0), align: .Center, pad: ui.Insets.xy(15.0, 0.0), gap: 7.0, style: row }) { mut v =>
+        cell(mut v, "position", "${id + 1}", .Fixed(33.0), p.dim)
+        v.col("summary", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            let path = field_path(e.fields.items[id])
+            cell(mut v, "pointer", cell_text(path, width - 70.0), .Fill, if selected { p.accent } else { p.text })
+            cell(mut v, "raw", cell_text(raw, width - 70.0), .Fill, p.dim)
+        }
+    }
+    v.on_click(.Value(.Select(pos)))
+}
+
+priv fn values_list(e: Values, mut v: ui.View<Msg>, p: Palette, width: f32, size: u64) {
+    let count = e.ids.len()
+    let first = e.pos / size * size
+    let last = if first + size < count { first + size } else { count }
+    v.col("list", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
+        v.row("search", ui.Box { pad: ui.Insets.all(14.0) }) { mut v =>
+            field(mut v, "query", "Find path   Ctrl F", e.query, p, |move text| { Msg.Value(.Search(move text)) })
+            v.on_key(.Enter, ui.Mods {}, .LeaveField)
+        }
+        rule(mut v, "head", p)
+        v.col("rows", ui.Box { h: .Fill }) { mut v =>
+            for pos in first..last { value_row(e, mut v, p, pos, width) }
+            if count == 0 {
+                v.col("empty", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
+                    label(mut v, "none", "No matching paths", p.dim, 14.0, ui.FACE_REGULAR)
+                }
+            }
+        }
+        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+            if ev.kind is .Wheel { dy, .. } && dy != 0.0 {
+                .Send(.Value(.Move { next: dy > 0.0, step: 1 }))
+            } else { .Pass }
+        }
+        rule(mut v, "foot", p)
+        v.row("pages", ui.Box { gap: 8.0, h: .Fixed(46.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            let start = if count == 0 { 0u64 } else { first + 1 }
+            label(mut v, "count", "$start–$last of $count", p.dim, 12.0, ui.FACE_MONO)
+            v.space()
+            if first > 0 { button(mut v, "previous", "‹", p, .Normal, .Value(.Move { next: false, step: size })) }
+            if last < count { button(mut v, "next", "›", p, .Normal, .Value(.Move { next: true, step: size })) }
+        }
+    }
+}
+
+priv fn value_details(e: Values, mut v: ui.View<Msg>, p: Palette, width: f32) {
+    let card = surface(mut v, p.surface)
+    v.col("edit", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(19.0), style: card }) { mut v =>
+        if e.pos < e.ids.len() {
+            let item = e.fields.items[e.ids[e.pos]]
+            v.row("pointer", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                label(mut v, "path", cell_text(field_path(item), width - 115.0), p.text, 15.0, ui.FACE_MONO)
+                v.space()
+                button(mut v, "reset", "Reset", p, .Muted, .Value(.Reset))
+            }
+            field(mut v, "input", "Enter a JSON value", e.input, p, |move text| { Msg.Value(.Set(move text)) })
+            if e.problem != "" {
+                label(mut v, "issue", e.problem, p.amber, 12.0, ui.FACE_MEDIUM)
+            } else {
+                label(mut v, "tip", "Use quotes for text. Numbers, true, false and null need no quotes.", p.dim, 12.0, ui.FACE_REGULAR)
+            }
+        }
+        rule(mut v, "mid", p)
+        v.row("summary", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            label(mut v, "name", if e.problem == "" { "Draft preview" } else { "Last valid draft" }, p.text, 14.5, ui.FACE_SEMIBOLD)
+            if e.source != e.updated { label(mut v, "changed", "Edited", p.amber, 12.0, ui.FACE_MEDIUM) }
+            v.space()
+            label(mut v, "bytes", "${e.updated.len} bytes", p.dim, 12.0, ui.FACE_MONO)
+        }
+        code_block(mut v, "preview", e.preview, p)
+        if e.fields.truncated {
+            label(mut v, "limited", "Showing the first ${wire.FIELD_LIMIT} values. The rest of the body is preserved.", p.amber, 12.0, ui.FACE_REGULAR)
+        }
+        label(mut v, "hint", "Apply edits the draft only. Review it before sending.", p.dim, 13.0, ui.FACE_REGULAR)
+    }
+}
+
+fn values_view(s: State, e: Values, mut v: ui.View<Msg>, p: Palette) {
+    let width = v.width()
+    let list = std.f32.clamp(width * 0.36, 290.0, 500.0)
+    let size = std.f32.clamp(std.f32.floor((v.height() - 188.0) / 52.0), 4.0, 32.0).to_u64()
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Char { ch: 102 }, ctrl, .Value(.Find))
+    v.key(.Escape, ui.Mods {}, .Value(.Cancel))
+    v.key(.Enter, ctrl, .Value(.Apply))
+    v.key(.Up, ui.Mods {}, .Value(.Move { next: false, step: 1 }))
+    v.key(.Down, ui.Mods {}, .Value(.Move { next: true, step: 1 }))
+    v.key(.PageUp, ui.Mods {}, .Value(.Move { next: false, step: size }))
+    v.key(.PageDown, ui.Mods {}, .Value(.Move { next: true, step: size }))
+    v.col("values", ui.Box { h: .Fill }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(64.0), align: .Center, gap: 14.0, pad: ui.Insets.xy(18.0, 0.0), style: surface(mut v, p.surface) }) { mut v =>
+            logo(mut v, p)
+            label(mut v, "title", "JSON fields", p.text, 19.0, ui.FACE_BOLD)
+            let source = match e.page { .Api => "API", .Repeater => "Repeater", _ => "Proxy" }
+            label(mut v, "source", source, p.dim, 13.0, ui.FACE_MEDIUM)
+            if e.page == .Intercept {
+                label(mut v, "remaining", "Paused   ${s.browser.remaining} s left", p.amber, 13.0, ui.FACE_MONO)
+            }
+            v.space()
+            button(mut v, "cancel", "Cancel   Esc", p, .Muted, .Value(.Cancel))
+            if e.problem == "" {
+                button(mut v, "apply", "Apply to draft   Ctrl Enter", p, .Primary, .Value(.Apply))
+            }
+        }
+        rule(mut v, "topRule", p)
+        v.row("columns", ui.Box { h: .Fill }) { mut v =>
+            values_list(e, mut v, p, list, size)
+            value_details(e, mut v, p, width - list)
+        }
+    }
+}

@@ -30,6 +30,10 @@ The [local HTTP Proxy guide](docs/guides/local-proxy.md) covers the test client,
 
 ![Proxy reviewing a JSON request to a local development server](docs/images/local-proxy.png)
 
+## Edit nested JSON
+
+Press **Ctrl+E** on a paused request or a draft in Repeater or API. In [JSON fields](docs/guides/json-fields.md), search for a path, edit one or more values and press **Ctrl+Enter** to apply them to the draft. The request stays paused until you forward it.
+
 ## Try a built-in example
 
 In **Proxy**, choose **Try example store**, then **Start browser lab**. In `--demo` the lab setup opens directly with **Ctrl+4**. Open the copied address in a browser on the same machine. Add two Orbit lamps, change the quantity to three in BloodSuite, then press **Ctrl+Enter**. A fresh cart will show €147.

@@ -9,6 +9,7 @@ enum Msg {
     Repeat(RepeatAction)
     Feed(FeedAction)
     Api(ApiAction)
+    Value(ValueAction)
     FeedExample
     FeedSwitch
     SwitchLog
@@ -66,6 +67,7 @@ struct State {
     use_proxy: bool = true
     local_port: str = ""
     manual_proxy: bool = false
+    values: Option<Values> = .None
     local_method: str = "GET"
     local_path: str = ""
     deck: repeater.Deck = repeater.Deck {}
@@ -91,6 +93,7 @@ struct State {
 }
 
 fn State.go(mut s: State, page: Page) {
+    s.values = .None
     if page == .Streams { s.archive.open_feed(s.page == .History) }
     s.replace_input = ""
     s.confirm_copy = .None
@@ -181,6 +184,7 @@ fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui
             s.go(.Streams)
         }
         .FeedSwitch => { let other = !s.showing_lab; s.show_lab(other); s.archive.open_feed(false) }
+        .Value(action) => s.value_action(move action, mut cmds)
         .Api(action) => s.api_action(move action, host, mut cmds)
         .Feed(action) => s.feed_action(move action, host, mut cmds)
         .Repeat(action) => s.repeat_action(move action, host, mut cmds)

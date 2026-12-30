@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Stage JSON changes in the real field editor, including two fields in a paused request."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import time
+
+from proxy_support import ProxyWindow, local_api, request
+from x11_support import application, isolate, require
+
+
+def replace_value(window, value, compact=False):
+    window.click(440 if compact else 623, 144)
+    window.key('ctrl+a')
+    window.paste_text(value)
+
+
+def paused(window, server):
+    address = window.start_manual(server.server_port)
+    original = b'{"notes": [{"title":"Test","done": false}], "id":90071992547409931234}'
+    expected = original.replace(b'Test', 'Тест'.encode()).replace(b'false', b'true')
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(request, address, 'POST', '/notes', original)
+        time.sleep(0.55)
+        window.key('ctrl+e')
+        replace_value(window, '"Тест"')
+        window.key('ctrl+f')
+        window.type_text('done')
+        replace_value(window, 'true')
+        window.key('ctrl+Return')
+        time.sleep(0.3)
+        if pending.done() or server.receipts:
+            raise AssertionError('Applying field edits must leave the request paused')
+        require(window.draft().split('\n\n')[1].encode(), expected)
+        window.key('ctrl+Return')
+        require(pending.result(timeout=6)[0], 201)
+        require(len(server.receipts), 1)
+        require(server.receipts[0][2], expected)
+        window.stop()
+    print('Checked staged UTF-8 field edits and exact JSON preservation on delivery')
+
+
+def api(window):
+    window.resize(820, 560)
+    window.key('ctrl+e')
+    replace_value(window, '"Removed"', compact=True)
+    window.key('Escape')
+    original = json.loads(window.copy(491, 361).split('\n\n')[1])
+    require(original['title'], 'Release checklist')
+    window.key('ctrl+e')
+    replace_value(window, '"New title"', compact=True)
+    window.key('ctrl+Return')
+    updated = json.loads(window.copy(491, 361).split('\n\n')[1])
+    require(updated, {**original, 'title': 'New title'})
+    window.key('ctrl+Return')
+    require(json.loads(window.copy(746, 361))['id'], 42)
+    print('Checked compact field editing, cancellation and explicit API run')
+
+
+if __name__ == '__main__':
+    isolate(__file__)
+    with local_api() as upstream, application(window_type=ProxyWindow) as app:
+        paused(app, upstream)
+    with application('examples/notes.yaml', window_type=ProxyWindow) as app:
+        api(app)

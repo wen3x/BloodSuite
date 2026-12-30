@@ -94,6 +94,9 @@ class ProxyWindow(Window):
     def edit_body(self, text):
         self.click(215, 380)
         self.key('ctrl+a')
+        self.paste_text(text)
+
+    def paste_text(self, text):
         sub.run(['xclip', '-selection', 'clipboard', '-i'], input=text, text=True,
                 stdout=sub.DEVNULL, stderr=sub.DEVNULL, check=True, timeout=4)
         self.key('ctrl+v')

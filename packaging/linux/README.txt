@@ -34,6 +34,10 @@ changes the example response. Use Ctrl+Shift+R on a matching History row
 to import its method, path and text body. Reveal query fields in History
 first if you want to include them.
 
+Ctrl+E opens JSON fields in Proxy, Repeater and API. Ctrl+F finds a path.
+Ctrl+Enter applies changes to the draft. Esc discards them. Sending or
+forwarding the draft is a separate action.
+
 History stays in memory. An archive can contain private information.
 Inspect any text before copying or sharing it. This is an experimental
 build for local development. Use synthetic data when evaluating it.

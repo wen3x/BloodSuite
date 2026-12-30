@@ -8,6 +8,17 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let p = palette(s.light)
     // Linux maps the physical Ctrl key to the toolkit primary modifier.
     let ctrl = ui.Mods { cmd: true }
+    if s.values is .Some(e) {
+        v.key(.Char { ch: 113 }, ctrl, .Close)
+        v.key(.F { n: 11 }, ui.Mods {}, .Fullscreen)
+        v.col("workspace", ui.Box { h: .Fill, style: surface(mut v, p.base) }) { mut v =>
+            values_view(s, e, mut v, p)
+        }
+        return
+    }
+    if s.page is .Intercept | .Api | .Repeater {
+        v.key(.Char { ch: 101 }, ctrl, .Value(.Open))
+    }
     let narrow = v.width() < 1060.0
     v.key(.Char { ch: 55 }, ctrl, .Go(.Api))
     v.key(.Char { ch: 54 }, ctrl, .Go(.Streams))

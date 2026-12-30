@@ -1,0 +1,179 @@
+/// All edits are temporary until Apply. The identity of the originating
+/// request, tab or operation and its exact bytes must still match.
+namespace desktop
+
+enum ValueAction {
+    Open
+    Cancel
+    Select(u64)
+    Move { next: bool, step: u64 }
+    Search(str)
+    Find
+    Set(str)
+    Reset
+    Apply
+}
+
+struct Values {
+    page: Page
+    id: u64
+    limit: u64
+    source: str
+    fields: wire.JsonFields
+    ids: Vec<u64> = []
+    pos: u64 = 0
+    query: str = ""
+    input: str = ""
+    updated: str = ""
+    preview: str = ""
+    problem: str = ""
+}
+
+fn Values.refresh(mut e: Values) {
+    e.preview = ""
+    if e.updated.len < 16_384 {
+        if (try std.json.format_pretty(e.updated)) is .Ok(pretty) && pretty.len <= 32_768 {
+            e.preview = move pretty
+            return
+        }
+    }
+    e.preview = e.updated.clone()
+}
+
+fn Values.draft(mut e: Values, move text: str) {
+    if e.pos >= e.ids.len() { return }
+    e.input = move text
+    match move (try e.fields.replace(e.ids[e.pos], e.input, e.limit)) {
+        .Ok(result) => {
+            e.updated = move result
+            e.problem = ""
+            e.refresh()
+        }
+        .Err(reason) => {
+            e.problem = match reason {
+                .Size => "The edited body exceeds ${e.limit} bytes."
+                .Nested => "Switch to the body editor to change the JSON structure."
+                _ => "Use one JSON value. Enclose strings in double quotes."
+            }
+        }
+    }
+}
+
+fn Values.reindex(mut e: Values) -> bool {
+    if e.problem != "" { return false }
+    if e.fields.matches(e.updated) { return true }
+    let .Ok(fields) = try wire.JsonFields.read(e.updated) else { return false }
+    if fields.items.len() != e.fields.items.len() { return false }
+    e.fields = move fields
+    true
+}
+
+fn Values.select(mut e: Values, pos: u64) {
+    if pos >= e.ids.len() || !e.reindex() { return }
+    e.pos = pos
+    e.input = e.fields.value(e.ids[pos])
+}
+
+fn Values.filter(mut e: Values, move query: str) {
+    if !e.reindex() { return }
+    let needle = std.text.lower(query.trim())
+    e.query = move query
+    e.ids = []
+    for i in 0..e.fields.items.len() {
+        if needle == "" || std.text.lower(e.fields.items[i].pointer).contains(needle) { e.ids.push(i) }
+    }
+    e.pos = 0
+    e.input = ""
+    e.select(0)
+}
+
+fn Values.open(page: Page, id: u64, body: str, limit: u64) -> Values fails { wire.FieldError } {
+    let fields = wire.JsonFields.read(body)?
+    if fields.items.len() == 0 { fail .Missing }
+    let e = Values { page, id, limit, source: body.clone(), updated: body.clone(), fields: move fields }
+    e.filter("")
+    e.refresh()
+    move e
+}
+
+fn State.value_source(s: State) -> Option<(u64, str, u64)> {
+    if s.page == .Intercept && s.browser.phase == .Ready && s.browser.ticket != 0 && !s.browser.sending {
+        let limit = if s.browser.endpoint is .Some(_) { proxy.MAX_BODY } else { store.MAX_BODY }
+        return .Some((s.browser.ticket, s.browser.edit.body.clone(), limit))
+    }
+    if s.page == .Api && s.contract.selected is .Some(id) && s.contract.blueprint is .Some(_) {
+        return .Some((id, s.contract.draft.body.clone(), openapi.MAX_EXAMPLE))
+    }
+    if s.page == .Repeater && s.deck.active < s.deck.tabs.len() {
+        let t = s.deck.tabs[s.deck.active]
+        return .Some((t.id, t.draft.body.clone(), store.MAX_BODY))
+    }
+    .None
+}
+
+fn State.open_values(mut s: State) {
+    let .Some((id, body, limit)) = s.value_source() else { return }
+    let result = try Values.open(s.page, id, body, limit)
+    match result {
+        .Ok(e) => s.values = .Some(e.clone())
+        .Err(.Missing) => s.notice = "The body has no scalar values yet"
+        .Err(.Size) => s.notice = "Choose a JSON body up to 64 KiB"
+        .Err(_) => s.notice = "Enter valid JSON up to 32 levels deep"
+    }
+}
+
+fn State.apply_values(mut s: State) {
+    let .Some(e) = s.values else { return }
+    if e.problem != "" { return }
+    let .Some((id, body, _)) = s.value_source() else { s.values = .None; return }
+    if e.page != s.page || e.id != id || body != e.source {
+        s.values = .None
+        s.notice = "The draft changed. Reopen Fields to edit it."
+        return
+    }
+    let updated = e.updated.clone()
+    s.values = .None
+    if updated == body { return }
+    match s.page {
+        .Intercept => { s.browser.edit.body = move updated; s.browser.problem = "" }
+        .Api => {
+            s.contract.set_body(move updated)
+            if s.contract.draft.body == body { s.notice = "The API draft could not be changed"; return }
+        }
+        .Repeater => {
+            s.deck.tabs[s.deck.active].draft.body = move updated
+            s.deck.tabs[s.deck.active].status = ""
+        }
+        _ => return
+    }
+    s.notice = "Draft updated"
+}
+
+fn State.value_action(mut s: State, move action: ValueAction, mut cmds: ui.Cmds<Msg>) {
+    match move action {
+        .Open => s.open_values()
+        .Cancel => s.values = .None
+        .Apply => s.apply_values()
+        .Find => cmds.focus(ui.key("workspace").child("values").child("columns").child("list").child("search").child("query"))
+        other => {
+            let .Some(e) = move s.values.take() else { return }
+            match move other {
+                .Set(text) => e.draft(move text)
+                .Reset => {
+                    if e.pos < e.ids.len() {
+                        let value = e.fields.value(e.ids[e.pos])
+                        e.draft(move value)
+                    }
+                }
+                .Search(query) => e.filter(move query)
+                .Select(pos) => e.select(pos)
+                .Move { next, step } => {
+                    let pos = if next { e.pos + step } else { e.pos.saturating_sub(step) }
+                    e.select(if pos < e.ids.len() { pos } else { e.ids.len().saturating_sub(1) })
+                }
+                _ => ()
+            }
+            s.values = .Some(move e)
+        }
+    }
+}

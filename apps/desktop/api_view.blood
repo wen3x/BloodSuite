@@ -163,13 +163,14 @@ priv fn api_editor(mut v: ui.View<Msg>, p: Palette, a: api.Session, spec: openap
                 button(mut v, "send", if width < 720.0 { "Run mock" } else { "Run mock   Ctrl Enter" }, p, .Primary, .Api(.Run))
             }
             v.row("body-info", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-                let kind = if bp.body.mime != "" { cell_text(bp.body.mime, inner - 305.0) } else { "Body" }
+                let kind = if bp.body.mime != "" { cell_text(bp.body.mime, inner - 396.0) } else { "Body" }
                 label(mut v, "mime", kind, p.dim, 12.0, ui.FACE_MONO)
                 if bp.required { label(mut v, "required", "Required", p.amber, 12.0, ui.FACE_MEDIUM) }
                 if bp.body.origin != .Missing {
                     label(mut v, "source", if bp.body.origin == .Schema { "From schema" } else { "Example" }, p.dim, 12.0, ui.FACE_REGULAR)
                 }
                 v.space()
+                if a.draft.body != "" { value_link(mut v, p) }
                 button(mut v, "paste", "Paste body", p, .Normal, .Api(.Paste))
             }
             field(mut v, "body", "Request body", a.draft.body, p, |move text| { Msg.Api(.Body(move text)) })

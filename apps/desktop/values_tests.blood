@@ -1,0 +1,73 @@
+namespace desktop
+
+test "field changes stage multiple replacements and apply only to the same waiting request" {
+    let source = r#"{"notes":[{"title":"Test","done":false}],"id":123456789012345678901}"#
+    let s = State { page: .Intercept, browser: BrowserLab { phase: .Ready } }
+    s.browser.take(45, store.Draft { body: source.clone() }, 1)
+    let cmds = ui.Cmds.new<Msg>()
+    s.value_action(.Open, mut cmds)
+    assert s.values is .Some(e) && e.input == r#""Test""#
+    s.value_action(.Set(r#""Тест""#), mut cmds)
+    s.value_action(.Search("DONE"), mut cmds)
+    assert s.values is .Some(e) && e.ids.len() == 1 && e.input == "false"
+    s.value_action(.Set("true"), mut cmds)
+    assert s.browser.edit.body == source && s.browser.ticket == 45 && !s.browser.sending
+    s.value_action(.Apply, mut cmds)
+    assert s.values is .None && s.browser.pending.body == source
+    assert s.browser.edit.body == r#"{"notes":[{"title":"Тест","done":true}],"id":123456789012345678901}"#
+    assert s.browser.ticket == 45 && !s.browser.sending
+    let original = s.browser.edit.clone()
+    s.value_action(.Open, mut cmds)
+    s.value_action(.Set("null"), mut cmds)
+    s.browser.take(46, original.clone(), 42)
+    s.value_action(.Apply, mut cmds)
+    assert s.browser.edit == original && s.notice != ""
+}
+
+test "an invalid value cannot be committed or attached to the wrong field" {
+    let s = State {}
+    let cmds = ui.Cmds.new<Msg>()
+    s.open_tab(store.Draft {}, "Test", store.Cart.new())
+    s.value_action(.Open, mut cmds)
+    s.value_action(.Select(1), mut cmds)
+    s.value_action(.Set("oops"), mut cmds)
+    s.value_action(.Select(0), mut cmds)
+    s.value_action(.Apply, mut cmds)
+    assert s.values is .Some(e) && e.pos == 1 && e.problem != "" && e.input == "oops"
+    s.value_action(.Reset, mut cmds)
+    assert s.values is .Some(e) && e.input == "2" && e.problem == ""
+    s.value_action(.Set("4"), mut cmds)
+    s.value_action(.Cancel, mut cmds)
+    assert s.values is .None && s.deck.tabs[0].draft == store.Draft {}
+    s.value_action(.Open, mut cmds)
+    s.value_action(.Select(1), mut cmds)
+    s.value_action(.Set("3"), mut cmds)
+    s.value_action(.Apply, mut cmds)
+    assert s.deck.tabs[0].draft.body.contains("quantity\":3")
+    assert s.deck.tabs[0].count == 0 && !s.deck.tabs[0].busy()
+}
+
+test "JSON editor replaces the API shortcut context and respects the body limit" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed } {
+        let scene = ui.Scene.open<Msg>(512, 820.0, 560.0)
+        let shell = ui.Window.headless(.Dark)
+        let s = State { page: .Api, contract: proxy_notes()? }
+        s.contract.set_body(r#"{"title":"Note","read":true}"#)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        scene.input_with(mut s, .Key { key: .Char { ch: 101 }, mods: ui.Mods { cmd: true } }, draw,
+            |mut state, move msg, move cmds| { update(mut state, move msg, move cmds, 0) })
+        assert s.values is .Some(e) && e.id == 0 && e.limit == openapi.MAX_EXAMPLE
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let panel = ui.key("workspace").child("values")
+        let .Some(apply) = scene.rect_of(panel.child("top").child("apply")) else { assert false; return }
+        let .Some(input) = scene.rect_of(panel.child("columns").child("edit").child("input")) else { assert false; return }
+        assert apply.x + apply.w <= 820.0 && apply.y + apply.h < input.y && input.w > 390.0
+        let _ = update(mut s, .Value(.Set(r#""New""#)), ui.Cmds.new<Msg>(), 0)
+        scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } }, draw,
+            |mut state, move msg, move cmds| { update(mut state, move msg, move cmds, 0) })
+        assert !s.contract.attempted && s.values is .None && s.contract.draft.body == r#"{"title":"New","read":true}"#
+    }
+    let e = Values.open(.Intercept, 42, "[0]", 3)?
+    e.draft("true")
+    assert e.problem != "" && e.updated == "[0]"
+}
