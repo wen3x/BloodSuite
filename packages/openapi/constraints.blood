@@ -3,6 +3,7 @@
 namespace openapi
 
 pub struct Check {
+    unavailable: bool = false
     problem: str = ""
     checked: u64 = 0
     partial: bool = false

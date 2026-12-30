@@ -170,7 +170,7 @@ pub fn Spec.check_body(s: Spec, p: Payload, text: str, kind: BodyKind) -> Check 
     let review = Review { input: kind != .Response }
     let problem = match try inspect_body(s, p, text, required, mut review) {
         .Ok(issue) => move issue
-        .Err(reason) => reason.message()
+        .Err(reason) => return Check { problem: reason.message(), checked: review.checked, unavailable: true }
     }
     Check { problem: move problem, checked: review.checked, partial: review.partial }
 }

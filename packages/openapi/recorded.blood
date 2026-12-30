@@ -1,0 +1,94 @@
+/// Resolve only the parts of an operation needed to inspect an existing
+/// exchange. Do not generate examples, inspect other responses or load URLs.
+namespace openapi
+
+@derive(Copy, Eq)
+pub enum MediaMatch { None, Exact, Range, Inferred, Unknown, Different }
+
+pub struct Content {
+    required: bool = false
+    match_kind: MediaMatch = .None
+    payload: Payload = Payload {}
+}
+
+/// Compare MIME types independently of case and optional parameters.
+pub fn media_type(raw: str) -> str {
+    if raw.len > 1024 { return "" }
+    let end = std.text.find(raw, ";") ?? raw.len
+    let name = std.text.lower(raw[..end].trim())
+    let .Ok(slash) = try std.text.find(name, "/") else { return "" }
+    if slash == 0 || slash + 1 == name.len || name.len > 256 || name[slash + 1..].contains("/") { return "" }
+    let bytes: [u8] = name
+    for ch in bytes { if ch <= 32 || ch >= 127 { return "" } }
+    move name
+}
+
+priv fn select_content(doc: yaml.Doc, owner: yaml.NodeId, mime: str, required: bool) -> Content fails { Error } {
+    let .Some(content) = doc.get(owner, "content") else { return Content { required } }
+    if doc.kind(content) != .Map { fail .Unsupported }
+    let count = doc.pair_count(content)
+    if count > 64 { fail .Limit }
+    if count == 0 { return Content { required } }
+    let actual = media_type(mime)
+    if actual.contains("*") || (mime != "" && actual == "") { fail .Unsupported }
+    let sep = std.text.find(actual, "/") ?? 0u64
+    let group = if actual != "" { "${actual[..sep]}/*" } else { "" }
+    let best = 0u64
+    let selected = Content { required, match_kind: if actual == "" { .Unknown } else { .Different } }
+    for (name, value) in pairs(doc, content) {
+        if doc.as_bytes(name).len > 256 { fail .Limit }
+        let .Some(raw) = doc.as_str(name) else { fail .Unsupported }
+        let declared = media_type(raw)
+        if declared == "" { fail .Unsupported }
+        let rank = if actual == "" { if count == 1 { 1u64 } else { 0u64 } }
+            else if actual == declared { 4u64 }
+            else if group == declared { 3u64 }
+            else if declared == "*/*" { 2u64 }
+            else { 0u64 }
+        if rank <= best { continue }
+        best = rank
+        let .Some(medium) = doc.resolve(value) else { fail .ReferenceLoop }
+        if doc.kind(medium) != .Map { fail .Unsupported }
+        selected.match_kind = if rank == 4 { .Exact } else if rank == 1 { .Inferred } else { .Range }
+        selected.payload = Payload {
+            mime: if actual == "" { declared.clone() } else { actual.clone() }
+            schema: doc.get(medium, "schema")
+        }
+    }
+    move selected
+}
+
+pub fn Spec.request_content(s: Spec, index: u64, mime: str) -> Content fails { Error } {
+    if index >= s.operations.len() { fail .NoOperations }
+    let op = s.operations[index].definition
+    let .Some(raw) = s.doc.get(op, "requestBody") else { return Content {} }
+    let owner = deref(s.doc, s.root, raw)?
+    if s.doc.kind(owner) != .Map { fail .Unsupported }
+    select_content(s.doc, owner, mime, flag(s.doc, owner, "required"))?
+}
+
+priv fn Spec.response_map(s: Spec, index: u64) -> yaml.NodeId fails { Error } {
+    if index >= s.operations.len() { fail .NoOperations }
+    let op = s.operations[index].definition
+    let .Some(responses) = s.doc.get(op, "responses") else { fail .Unsupported }
+    if s.doc.kind(responses) != .Map || s.doc.pair_count(responses) == 0 { fail .Unsupported }
+    if s.doc.pair_count(responses) > 128 { fail .Limit }
+    responses
+}
+
+pub fn Spec.response_key(s: Spec, index: u64, status: u64) -> Option<str> fails { Error } {
+    if status < 100 || status > 599 { return .None }
+    let responses = s.response_map(index)?
+    for label in ["$status", "${status / 100}XX", "default"] {
+        if s.doc.get(responses, label) is .Some(_) { return .Some(label.clone()) }
+    }
+    .None
+}
+
+pub fn Spec.response_content(s: Spec, index: u64, key: str, mime: str) -> Content fails { Error } {
+    let responses = s.response_map(index)?
+    let .Some(raw) = s.doc.get(responses, key) else { fail .Unsupported }
+    let owner = deref(s.doc, s.root, raw)?
+    if s.doc.kind(owner) != .Map { fail .Unsupported }
+    select_content(s.doc, owner, mime, false)?
+}

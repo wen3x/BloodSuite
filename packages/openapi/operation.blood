@@ -117,7 +117,7 @@ priv fn param_value(doc: yaml.Doc, root: yaml.NodeId, id: yaml.NodeId, schema: O
     "example"
 }
 
-priv fn collect_parameters(doc: yaml.Doc, root: yaml.NodeId, owner: yaml.NodeId, mut params: Vec<Parameter>)
+priv fn collect_parameters(doc: yaml.Doc, root: yaml.NodeId, owner: yaml.NodeId, examples: bool, mut params: Vec<Parameter>)
     fails { Error } {
     let .Some(seq) = doc.get(owner, "parameters") else { return }
     if doc.kind(seq) != .Seq { fail .Unsupported }
@@ -133,7 +133,7 @@ priv fn collect_parameters(doc: yaml.Doc, root: yaml.NodeId, owner: yaml.NodeId,
         if name == "" || name.len > 256 { fail .Unsupported }
         let required = path || flag(doc, id, "required")
         let schema = doc.get(id, "schema")
-        let value = if sensitive(name) { "" } else { param_value(doc, root, id, schema, required)? }
+        let value = if !examples || sensitive(name) { "" } else { param_value(doc, root, id, schema, required)? }
         let slot = params.len()
         for i in 0..params.len() {
             if params[i].path == path && params[i].name == name { slot = i; break }
@@ -187,12 +187,18 @@ priv fn status_key(key: str) -> bool {
     key.ends_with("XX") || (bytes[1] >= '0' && bytes[1] <= '9' && bytes[2] >= '0' && bytes[2] <= '9')
 }
 
-pub fn Spec.describe(s: Spec, index: u64) -> Blueprint fails { Error } {
+fn Spec.parameters(s: Spec, index: u64, examples: bool) -> Vec<Parameter> fails { Error } {
     if index >= s.operations.len() { fail .NoOperations }
     let id = s.operations[index].definition
     let params: Vec<Parameter> = []
-    collect_parameters(s.doc, s.root, s.operations[index].path_item, mut params)?
-    collect_parameters(s.doc, s.root, id, mut params)?
+    collect_parameters(s.doc, s.root, s.operations[index].path_item, examples, mut params)?
+    collect_parameters(s.doc, s.root, id, examples, mut params)?
+    move params
+}
+
+pub fn Spec.describe(s: Spec, index: u64) -> Blueprint fails { Error } {
+    let params = s.parameters(index, true)?
+    let id = s.operations[index].definition
     let route = target(s.operations[index].path, params)?
     let required = false
     let request = Payload {}

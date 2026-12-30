@@ -1,0 +1,92 @@
+namespace openapi
+
+priv fn recorded_spec() -> Spec fails { Error } {
+    parse(r##"openapi: 3.1.0
+paths:
+  /notes/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+      - {name: lang, in: query, required: true, schema: {type: string, enum: [en, ru]}}
+    put:
+      requestBody:
+        required: true
+        content:
+          '*/*': {schema: {type: boolean}}
+          application/*: {schema: {type: number}}
+          application/json: {schema: {type: object, required: [name]}}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {type: integer}
+              examples:
+                neverRead: {$ref: 'external.yaml#/response'}
+        '2XX':
+          content:
+            text/plain: {}
+        '400': {$ref: 'external.yaml#/bad'}
+        default:
+          content:
+            application/problem+json: {schema: {type: boolean}}
+    get:
+      responses:
+        '200': {description: OK}
+"##)?
+}
+
+test "recorded checks resolve parameter rules without building examples" {
+    let spec = recorded_spec()?
+    assert (try spec.describe(0)) is .Err(.ExternalReference)
+    let target = spec.check_target(0, "/notes/5?lang=ru")
+    assert target.ok() && target.checked == 2 && !target.unavailable
+    assert spec.check_target(0, "/notes/0?lang=en").problem.starts_with("Path/id")
+    assert spec.check_target(0, "/notes/5").problem.starts_with("Query/lang")
+    assert spec.check_target(12, "/missing").unavailable
+}
+
+test "choose exact media before ranges and avoid guessing when several are declared" {
+    let spec = recorded_spec()?
+    let direct = spec.request_content(0, "Application/JSON; charset=UTF-8")?
+    assert direct.required && direct.match_kind == .Exact && direct.payload.mime == "application/json"
+    assert !spec.check_body(direct.payload, "{}", .RequiredRequest).ok()
+    let group = spec.request_content(0, "application/vnd.test+json")?
+    assert group.match_kind == .Range && group.payload.json()
+    assert spec.check_body(group.payload, "12", .Request).ok()
+    assert !spec.check_body(group.payload, "true", .Request).ok()
+    assert spec.request_content(0, "text/plain")?.match_kind == .Range
+    assert spec.request_content(0, "")?.match_kind == .Unknown
+    assert spec.request_content(1, "")?.match_kind == .None
+    assert (try spec.request_content(0, "*/json")) is .Err(.Unsupported)
+}
+
+test "pick the actual status in preference to class and default and resolve its content alone" {
+    let spec = recorded_spec()?
+    assert spec.response_key(0, 200)? == .Some("200")
+    assert spec.response_key(0, 202)? == .Some("2XX")
+    assert spec.response_key(0, 500)? == .Some("default")
+    assert spec.response_key(1, 202)? is .None
+    assert spec.response_key(0, 0)? is .None
+    let response = spec.response_content(0, "200", "")?
+    assert response.match_kind == .Inferred && response.payload.mime == "application/json"
+    assert spec.check_body(response.payload, "42", .Response).ok()
+    assert spec.response_content(0, "200", "text/plain")?.match_kind == .Different
+    assert (try spec.response_content(0, "400", "")) is .Err(.ExternalReference)
+    assert spec.response_content(1, "200", "")?.match_kind == .None
+}
+
+test "a missing schema dependency is distinct from a recorded value mismatch" {
+    let spec = parse(r##"openapi: 3.0.3
+paths:
+  /notes:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: "missing.yaml"}
+"##)?
+    let body = spec.request_content(0, "application/json")?
+    let result = spec.check_body(body.payload, "{}", .Request)
+    assert result.unavailable && !result.ok()
+    assert !spec.check_body(body.payload, "{", .Request).unavailable
+    assert (try spec.response_key(0, 200)) is .Err(.Unsupported)
+}

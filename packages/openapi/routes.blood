@@ -121,11 +121,11 @@ priv fn check_parameter(s: Spec, param: Parameter, values: Vec<std.url.Param>, m
     ""
 }
 
-priv fn inspect_target(s: Spec, bp: Blueprint, target: str, mut r: Review) -> str fails { Error } {
+priv fn inspect_target(s: Spec, template: str, parameters: Vec<Parameter>, target: str, mut r: Review) -> str fails { Error } {
     if !relative(target) { return "Enter a relative path with all placeholders filled in" }
     let path = path_only(target)
     let captures: Vec<std.url.Param> = []
-    if !bind(bp.template, path, mut captures) { return "Path does not match the selected operation" }
+    if !bind(template, path, mut captures) { return "Path does not match the selected operation" }
     let decoded = ""
     if (try std.url.decode_segment(path, mut decoded)) is .Err(_) { return "Invalid path encoding" }
     let values: Vec<std.url.Param> = []
@@ -143,7 +143,7 @@ priv fn inspect_target(s: Spec, bp: Blueprint, target: str, mut r: Review) -> st
             if item is .Some(pair) { values.push(pair.clone()) }
         }
     }
-    for p in bp.parameters {
+    for p in parameters {
         let issue = if p.path {
             check_parameter(s, p, captures, mut r)?
         } else {
@@ -155,7 +155,7 @@ priv fn inspect_target(s: Spec, bp: Blueprint, target: str, mut r: Review) -> st
 }
 
 priv fn inspect_request(s: Spec, bp: Blueprint, target: str, body: str, mut r: Review) -> str fails { Error } {
-    let problem = inspect_target(s, bp, target, mut r)?
+    let problem = inspect_target(s, bp.template, bp.parameters, target, mut r)?
     if problem != "" { return move problem }
     inspect_body(s, bp.body, body, bp.required, mut r)?
 }
@@ -167,4 +167,20 @@ pub fn Spec.check_request(s: Spec, bp: Blueprint, target: str, body: str) -> Che
         .Err(reason) => reason.message()
     }
     Check { problem: move issue, checked: r.checked, partial: r.partial }
+}
+
+/// Inspect only the path and query. Unavailable bodies and examples do not
+/// stop recorded route parameters from being checked.
+pub fn Spec.check_target(s: Spec, index: u64, target: str) -> Check {
+    let r = Review { input: true }
+    let params = try s.parameters(index, false)
+    let args = match move params {
+        .Ok(values) => move values
+        .Err(reason) => return Check { problem: reason.message(), unavailable: true }
+    }
+    let result = try inspect_target(s, s.operations[index].path, args, target, mut r)
+    match move result {
+        .Ok(issue) => Check { problem: move issue, checked: r.checked, partial: r.partial }
+        .Err(reason) => Check { problem: reason.message(), checked: r.checked, unavailable: true }
+    }
 }
