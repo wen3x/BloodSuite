@@ -33,3 +33,19 @@ test "the contract report checks all rows and discards results on a malformed ta
         assert check_contract("private.yaml", "test.har") is .Err(issue) && !issue.contains("private")
     }
 }
+
+test "CLI GraphQL checks report counts only, including incomplete checks and invalid documents" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.write_text("private.graphql", "query Private { me } query Other { user }")?
+        std.sys.write_text("private.graphqls", "type Query { me: String }")?
+        let .Ok(report) = check_graphql("private.graphql", "private.graphqls") else { assert false; return }
+        assert report.operations == 2 && report.fragments == 0 && report.schema_types == 1
+        assert report.passed == 1 && report.mismatch == 1 && report.code() == 3
+        assert !std.json.encode(report).contains("Private")
+        assert check_graphql("private.graphql", "") is .Ok(loose) && loose.partial == 2 && loose.code() == 4
+        std.sys.write_text("private.graphql", "query Private { me } }")?
+        assert check_graphql("private.graphql", "") is .Err(issue) && !issue.contains("Private")
+        assert graph_path("notes.GraphQL") && graph_path("types.graphqls") && graph_path("queries.gql")
+        assert !graph_path("notes.graphql.bak")
+    }
+}

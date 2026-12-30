@@ -7,6 +7,7 @@ Extract the complete archive. In the extracted directory run
   ./bloodsuite path/to/archive.har
   ./bloodsuite examples/notes.yaml
   ./bloodsuite --check-api examples/notes.yaml
+  ./bloodsuite --check-graphql examples/notes.graphql examples/notes-schema.graphql
   ./bloodsuite --check-contract examples/notes.yaml path/to/notes.har
 
 No installer, elevated privileges or Blood compiler required. This build

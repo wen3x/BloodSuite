@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Check all GraphQL CLI statuses and the installed example pair without a display."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+from x11_support import APP, ROOT, require
+
+
+def check(status, *args):
+    result = subprocess.run([APP, '--check-graphql', *args], capture_output=True, timeout=35)
+    require(result.returncode, status)
+    for marker in (b'private', b'Secret', b'FindNote', b'workbench', b'NewNote', b'/notes', b'TRAVEL'):
+        if marker in result.stdout + result.stderr:
+            raise AssertionError('The GraphQL check copied application data')
+    if status in (1, 2):
+        require(result.stdout, b'')
+        if not result.stderr:
+            raise AssertionError('Missing error message')
+        return
+    require(result.stderr, b'')
+    return json.loads(result.stdout)
+
+
+def exercise(directory):
+    examples = ROOT / 'examples' if APP.parent == ROOT / 'build' else APP.parent / 'examples'
+    doc, schema = examples / 'notes.graphql', examples / 'notes-schema.graphql'
+    require(check(0, doc, schema), dict(operations=4, fragments=1, schema_types=7,
+                                        passed=4, partial=0, mismatch=0))
+    require(check(4, doc), dict(operations=4, fragments=1, schema_types=0,
+                                passed=0, partial=4, mismatch=0))
+    print('Checked all four sample operations, schema roots, fragments and missing schema')
+
+    path = directory / 'private.gql'
+    path.write_text('query Secret { bad } query Work { note(id: "workbench") { title } }')
+    require(check(3, path, schema)['mismatch'], 1)
+    path.write_text('query Secret { note(id: "workbench") { title } } trailing')
+    check(1, path, schema)
+    path.write_text('{...Cycle} fragment Cycle on Query { ...Cycle }')
+    check(1, path, schema)
+    path.write_bytes(b'\xff')
+    check(1, path)
+    path.write_bytes(b' ' * (2 * 1024 * 1024 + 1))
+    check(1, path)
+    check(1, directory)
+    check(2)
+    check(2, doc, schema, doc)
+    print('Checked mismatches, malformed documents, read limits and report privacy')
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory(prefix='bloodsuite-graphql-') as name:
+        exercise(Path(name))

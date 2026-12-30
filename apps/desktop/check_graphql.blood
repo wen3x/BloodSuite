@@ -1,0 +1,91 @@
+/// The CLI only publishes counts. Detailed diagnostics stay in the local UI.
+namespace desktop
+
+fn graph_path(path: str) -> bool {
+    let name = std.text.lower(path)
+    name.ends_with(".graphql") || name.ends_with(".gql") || name.ends_with(".graphqls")
+}
+
+fn graph_text(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded(path, gql.MAX_DOCUMENT) else {
+        return .Err("Choose a readable GraphQL file up to 2 MiB.")
+    }
+    let .Ok(text) = try std.text.from_utf8_slice(data.view_of()) else {
+        return .Err("Expected UTF-8 GraphQL text.")
+    }
+    .Ok(move text)
+}
+
+@derive(std.Json)
+struct GraphReport {
+    operations: u64
+    fragments: u64
+    schema_types: u64
+    passed: u64 = 0
+    partial: u64 = 0
+    mismatch: u64 = 0
+}
+
+fn GraphReport.code(r: GraphReport) -> u8 {
+    if r.mismatch > 0 { 3 } else if r.partial > 0 { 4 } else { 0 }
+}
+
+fn check_graphql(path: str, schema_path: str) -> Result<GraphReport, str> needs { std.sys.Fs, std.sys.Clock } {
+    let source = match graph_text(path) {
+        .Err(reason) => return .Err(move reason)
+        .Ok(text) => move text
+    }
+    let d = match try gql.parse(source) {
+        .Err(reason) => return .Err(reason.message())
+        .Ok(doc) => move doc
+    }
+    let s = gql.Schema.empty()
+    if schema_path != "" {
+        let input = match graph_text(schema_path) {
+            .Err(reason) => return .Err(move reason)
+            .Ok(text) => move text
+        }
+        let schema = try gql.parse_schema(input)
+        match move schema {
+            .Err(reason) => return .Err(reason.message())
+            .Ok(loaded) => s = move loaded
+        }
+    }
+    let report = GraphReport {
+        operations: d.operations.len()
+        fragments: d.fragment_count()
+        schema_types: s.type_count()
+    }
+    let start = std.sys.Clock.now()
+    for i in 0..d.operations.len() {
+        if std.sys.Clock.now().saturating_sub(start) > 30_000_000_000 {
+            return .Err("GraphQL checks exceeded 30 seconds.")
+        }
+        let checked = s.check_operation(d, i)
+        if !checked.ok() { report.mismatch += 1 }
+        else if checked.partial { report.partial += 1 }
+        else { report.passed += 1 }
+    }
+    .Ok(move report)
+}
+
+fn graphql_cli() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let path = std.sys.Env.arg(1) ?? ""
+    let schema = std.sys.Env.arg(2) ?? ""
+    if path == "" || std.sys.Env.arg(3) is .Some(_) {
+        std.sys.Stdio.eprintln("Usage: bloodsuite --check-graphql DOCUMENT.graphql [SCHEMA.graphql]")
+        return 2
+    }
+    let result = check_graphql(path, schema)
+    match move result {
+        .Err(reason) => {
+            std.sys.Stdio.eprintln(reason)
+            1
+        }
+        .Ok(report) => {
+            let text = std.json.encode(report)
+            if (try std.sys.Stdio.write_out("$text\n")) is .Err(_) { return 1 }
+            report.code()
+        }
+    }
+}

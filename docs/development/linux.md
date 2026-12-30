@@ -60,6 +60,8 @@ The monotonic timer covers reading, decoding, indexing and the first pair of pre
 
 Run `scripts/test-streams` with Python 3, Xvfb, xauth, xdotool and xclip. This generates a temporary HAR containing a WebSocket conversation longer than the retention window, an SSE body in Base64 and a handshake without recorded messages. The test starts a fresh X server, exercises the native inspector, verifies the clipboard and returns to HTTP History at 820 × 560. It does not start a browser.
 
+Run `scripts/test-graphql` for the supplied SDL example pair, missing schema, mismatches and invalid input. When BLOODSUITE_TEST_APP points to an extracted archive, this test uses the packaged examples.
+
 Run `scripts/test-contract` to check CLI exit codes, aggregate counts and report privacy. Use `scripts/test-review` for the X11 walkthrough of filtered History, verdicts in the clipboard and transfer to an API draft. Both use an in-memory fixture written to a temporary HAR.
 
 The same X11 setup supports `scripts/test-api`, which opens `examples/notes.yaml`, tries different response examples, restores a previous run and copies an entry from a freshly generated HAR while its query is hidden.

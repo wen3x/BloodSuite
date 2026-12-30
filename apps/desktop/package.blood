@@ -7,6 +7,7 @@ Package {
     deps: [
         Dep { name: "proxy", caps: [] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "gql", caps: [] }
         Dep { name: "api", caps: [] }
         Dep { name: "openapi", caps: [] }
         Dep { name: "repeater", caps: [] }

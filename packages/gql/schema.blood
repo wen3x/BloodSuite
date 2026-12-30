@@ -27,6 +27,8 @@ pub struct Schema {
     priv subscription: str = "Subscription"
 }
 
+pub fn Schema.empty() -> Schema { Schema {} }
+
 pub fn Schema.type_count(s: Schema) -> u64 { s.types.len() }
 
 pub fn Schema.root(s: Schema, kind: Method) -> str {

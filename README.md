@@ -56,6 +56,10 @@ Use **Ctrl+H** for [HTTP/2 in Repeater](docs/guides/http2.md). Send a request an
 
 Open `build/bloodsuite examples/notes.yaml` or choose a local OpenAPI document with **Ctrl+O**. Press **Ctrl+7** to return to the [API workspace](docs/guides/api.md). Edit a request, choose an example response and press **Ctrl+Enter** to check it locally. **Ctrl+Shift+R** on a matching History row copies its request into an API draft. The original archive stays open.
 
+## Check GraphQL operations
+
+Run `./bloodsuite --check-graphql examples/notes.graphql examples/notes-schema.graphql` in the extracted build to check two queries, a mutation and a subscription against [the supplied SDL schema](docs/guides/graphql.md). The report contains counts only. No server is involved.
+
 ## Check recorded traffic
 
 With a specification open, choose **Check** (**Ctrl+J**) in History to check the selected request and response. Use `./bloodsuite --check-contract examples/notes.yaml notes.har` to check a HAR against a local OpenAPI file. The [JSON report](docs/guides/contract-checks.md) contains counts and source row numbers without exporting request contents. No connection is opened.
