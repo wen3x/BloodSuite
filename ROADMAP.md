@@ -17,11 +17,27 @@ Each milestone ends with a working build. A feature is done when it has a user-v
 | M9 · 0.9 | Analysis | Reproduce comparisons and API contract checks, inspect sanitized reports outside the app |
 | M10 · 0.10 | Extensions | Run isolated, resource-bounded formatters and recover from a failed extension |
 | M11 · 0.11 | Beta | Profile, test upgrades, review accessibility and validate English and Russian UI |
-| M12 · 1.0 | Stable Linux release | Install and run without the compiler on a clean supported machine. Repeat the Proxy workflow with a separate local API. |
+| M11b · before 1.0 | HTTPS to a selected internet API | Verify the server certificate and hostname. Pause, edit and release a request to an authorized staging API. Reject untrusted or mismatched certificates before sending application data. |
+| M12 · 1.0 | Stable Linux release | Install and run without the compiler on a clean supported machine. Repeat the Proxy workflow with both a local API and a controlled remote HTTPS API. |
+| M13 · after 1.0 | Incoming HTTPS requests from internet clients | Accept an authorized remote test client on an explicitly enabled endpoint. Verify access denial, cancellation, bounded queues and shutdown from a second machine. |
 
 ## Proxy in 1.0
 
-The first target is a manual HTTP/1.1 reverse proxy for a local development API, available as a preview before M8 and required for 1.0. The browser lab in M3 uses an in-process store. Passing its tests alone does not satisfy the Proxy milestone. A developer must be able to point a test client at the local listener, decide which requests to pause, change a draft, continue or cancel it and inspect the exchange. System-wide capture and HTTPS decryption are outside this release plan.
+The first target is a manual HTTP/1.1 reverse proxy for a local development API, available as a preview before M8 and required for 1.0. The browser lab in M3 uses an in-process store. Passing its tests alone does not satisfy the Proxy milestone. A developer must be able to point a test client at the local listener, decide which requests to pause, change a draft, continue or cancel it and inspect the exchange. The current preview accepts local HTTP only. The following milestones cover two distinct network directions.
+
+### Outbound HTTPS before 1.0
+
+A local test client sends a request to BloodSuite. The developer selects an authorized remote API by HTTPS origin and path. Proxy shows the destination before starting and keeps it fixed for the session. Opening a HAR or API file never starts a connection. Keep the listener on loopback by default.
+
+Use a maintained TLS implementation with normal certificate chain and hostname verification. Show the negotiated protocol and distinguish DNS, connection, TLS and application failures in History. Never downgrade to HTTP or retry a write automatically. Verify the edited payload arrives exactly once and a cancelled request never reaches the staging API. Include an expired certificate, a hostname mismatch and a redirect to another origin in the test matrix.
+
+### Incoming internet requests after 1.0
+
+A remote test client connects to a dedicated HTTPS endpoint operated by the developer. Require explicit activation, a server certificate, authenticated clients and one fixed backend. Show when remote access is active and provide a stop control. Bound request size, concurrency, waiting time and queue length. Reject unauthenticated callers before recording or forwarding their payloads. An external caller cannot select a destination.
+
+Verify from a second machine that authorized requests appear in the pause queue, edits reach the configured backend once, cancellation prevents delivery and stopping removes access. Restarting BloodSuite must leave remote access disabled.
+
+Both milestones use explicit application endpoints. System-wide capture and decryption of unrelated browser sessions remain outside the plan.
 
 ## Performance goals
 
