@@ -21,10 +21,7 @@ pub fn Transfer.message(t: Transfer) -> str {
 pub fn compact(text: str) -> Option<str> {
     if text.len > openapi.MAX_EXAMPLE { return .None }
     if !text.contains("\n") && !text.contains("\r") { return .Some(text.clone()) }
-    let .Ok(value) = try std.json.decode_value_bytes(text, 32) else { return .None }
-    let raw = value.encode()
-    if raw.len > openapi.MAX_EXAMPLE { return .None }
-    .Some(move raw)
+    wire.compact_json(text)
 }
 
 priv fn body_text(body: wire.Body) -> Option<str> {

@@ -50,3 +50,24 @@ test "control characters in keys stay escaped in table labels" {
     let list = JsonFields.read(r#"{"a\nb":true,"x\u0000y":false}"#)?
     assert list.items[0].pointer == r#"/a\nb"# && !list.items[1].pointer.contains("\0")
 }
+
+test "compact preserves literal bytes and validates the entire input before removing whitespace" {
+    let source = r#"{
+        "\u0041" : "x\"{[ \\  ]  ☃", "A": 1.230E-02, "A": 000
+    }"#
+    assert compact_json(source) is .None
+    assert compact_json(std.text.replace(source, "000", "-0")) == .Some(r#"{"\u0041":"x\"{[ \\  ]  ☃","A":1.230E-02,"A":-0}"#)
+    assert compact_json("\n\t \"a b\"  \r\n") == .Some("\"a b\"")
+    assert compact_json(" true ") == .Some("true")
+    assert compact_json(r#""\uD800""#) is .None
+    assert compact_json(" [tr ue] ") is .None
+    assert compact_json(" \t ") is .None
+    let nested = "42"
+    for _ in 0..32 { nested = "[ $nested ]" }
+    assert compact_json(nested) is .Some(_)
+    assert compact_json("[$nested]") is .None
+    let limit = std.text.repeat(" ", FIELD_DOCUMENT - 1)
+    assert compact_json("${limit}0") == .Some("0")
+    assert compact_json("${limit}00") is .None
+    assert compact_json("${limit} 0") is .None
+}

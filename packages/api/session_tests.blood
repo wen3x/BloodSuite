@@ -150,3 +150,17 @@ test "failed transfers do not change the active operation or filter" {
     assert s.adopt(req, ImportOptions {}) == .Target
     assert s.selected == .Some(1) && s.query == "findNotes"
 }
+
+test "single-line editor transfer changes only JSON whitespace outside string literals" {
+    let source = r#" {
+      "id": 90071992547409931234, "id": -5.00E+1,
+      "t": "Кот   \" \\ \u003C \n \/ ] }", "t": " \u0009"
+    } "#
+    let expected = r#"{"id":90071992547409931234,"id":-5.00E+1,"t":"Кот   \" \\ \u003C \n \/ ] }","t":" \u0009"}"#
+    assert compact(source) == .Some(expected)
+    assert compact(" \ttext only   ") == .Some(" \ttext only   ")
+    assert compact("1\n2") is .None
+    assert compact("[1,\r\n]") is .None
+    assert compact("{\n}\nextra") is .None
+    assert compact("[\n1 2]") is .None
+}
