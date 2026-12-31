@@ -1,0 +1,125 @@
+/// JSON to one bounded Protobuf message. A failure only publishes a
+/// schema path and an error category. The staging writer stays private.
+namespace rpc
+
+pub struct Encoded {
+    bytes: Vec<u8> = []
+    error: Option<Error> = .None
+    path: str = ""
+}
+
+pub fn Encoded.ok(result: Encoded) -> bool { result.error is .None }
+
+priv fn Schema.put(s: Schema, mut w: proto.Writer, tag: proto.FieldNumber, typ: Type,
+    value: std.json.Value, present: bool, depth: u64, mut work: Work) fails { Error } {
+    work.count(1)?
+    match typ {
+        .Scalar(kind) => scalar(mut w, tag, kind, value, present)?
+        .Enum(id) => {
+            let code = s.enum_number(id, value, mut work)?
+            if present { w.present_enum_i32(tag, code) } else { w.enum_i32(tag, code) }
+        }
+        .Message(id) => {
+            let nested = proto.Writer.new()
+            s.write_object(id, value, mut nested, depth + 1, mut work)?
+            w.message(tag, nested.view_of())
+        }
+    }
+    if w.len() > MAX_MESSAGE { fail .Limit }
+}
+
+priv fn Schema.write_list(s: Schema, mut w: proto.Writer, tag: proto.FieldNumber, field: Field,
+    value: std.json.Value, depth: u64, mut work: Work) fails { Error } {
+    let .List { items } = value else { fail .Value }
+    if items.len() == 0 { return }
+    let base = work.path.clone()
+    let packed = proto.Writer.new()
+    let item = proto.Writer.with_capacity(16)
+    for i in 0..items.len() {
+        work.path = step(base, "$i")
+        if items.get(i).is_null() { fail .Value }
+        if field.packed {
+            // Tag 1 uses one byte for all packable wire types. Reuse Blood's
+            // scalar codec and retain only the encoded value in the block.
+            item.clear()
+            s.put(mut item, 1, field.typ, items.get(i), true, depth, mut work)?
+            if item.len() < 2 { fail .Wire }
+            packed.raw(item.view_of()[1..])
+            if packed.len() > MAX_MESSAGE { fail .Limit }
+        } else {
+            s.put(mut w, tag, field.typ, items.get(i), true, depth, mut work)?
+        }
+    }
+    if field.packed { w.message(tag, packed.view_of()) }
+}
+
+priv fn map_key(kind: proto.gen.Scalar, text: str) -> std.json.Value fails { Error } {
+    if kind == .Bool {
+        if text != "true" && text != "false" { fail .Map }
+        return .Bool { value: text == "true" }
+    }
+    if kind != .String && text == "-0" { fail .Map }
+    .Str { value: text.clone() }
+}
+
+priv fn Schema.write_map(s: Schema, mut w: proto.Writer, tag: proto.FieldNumber, key: proto.gen.Scalar,
+    typ: Type, value: std.json.Value, depth: u64, mut work: Work) fails { Error } {
+    let .Object { keys, values } = value else { fail .Map }
+    let seen = std.Set.new<str>()
+    let base = work.path.clone()
+    let item = proto.Writer.new()
+    for i in 0..keys.len() {
+        work.path = step(base, "$i")
+        if !seen.insert_str_view(keys.get(i)) || values.get(i).is_null() { fail .Map }
+        let k = map_key(key, keys.get(i))?
+        item.clear()
+        scalar(mut item, 1, key, k, true)?
+        s.put(mut item, 2, typ, values.get(i), true, depth + 1, mut work)?
+        w.message(tag, item.view_of())
+        if w.len() > MAX_MESSAGE { fail .Limit }
+    }
+}
+
+priv fn Schema.write_object(s: Schema, id: u64, value: std.json.Value, mut w: proto.Writer, depth: u64,
+    mut work: Work) fails { Error } {
+    if depth > MAX_DEPTH { fail .Limit }
+    let .Object { keys, values } = value else { fail .Object }
+    let m = s.messages[id]
+    let base = work.path.clone()
+    let seen = std.Set.new<str>()
+    let groups = std.Set.new<str>()
+    for i in 0..keys.len() {
+        work.path = base.clone()
+        let .Some(ix) = m.field_id(keys.get(i)) else { fail .Field }
+        let field = m.fields[ix]
+        work.path = step(base, field.name)
+        if !seen.insert_str_view(field.name) { fail .Duplicate }
+        let item = values.get(i)
+        if item.is_null() { continue }
+        if field.group != "" && !groups.insert_str_view(field.group) { fail .Oneof }
+        let tag = field.number
+        if tag < 1 || tag > 536_870_911 { fail .Schema }
+        if field.key is .Some(kind) {
+            s.write_map(mut w, tag, kind, field.typ, item, depth, mut work)?
+        } else if field.repeated {
+            s.write_list(mut w, tag, field, item, depth, mut work)?
+        } else {
+            s.put(mut w, tag, field.typ, item, field.optional, depth, mut work)?
+        }
+        if w.len() > MAX_MESSAGE { fail .Limit }
+    }
+}
+
+pub fn Schema.encode_message(s: Schema, method: u64, side: Side, text: str) -> Encoded {
+    if method >= s.methods.len() { return Encoded { error: .Some(.Method) } }
+    if text.len > MAX_MESSAGE { return Encoded { error: .Some(.Limit) } }
+    let .Ok(value) = try std.json.decode_value_bytes(text, MAX_DEPTH + 1) else { return Encoded { error: .Some(.Syntax) } }
+    let id = s.methods[method].index(side)
+    let w = proto.Writer.new()
+    let work = Work { path: s.messages[id].name.clone() }
+    let result = try s.write_object(id, value, mut w, 0, mut work)
+    match result {
+        .Ok(_) => Encoded { bytes: w.finish() }
+        .Err(reason) => Encoded { error: .Some(reason), path: move work.path }
+    }
+}

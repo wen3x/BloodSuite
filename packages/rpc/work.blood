@@ -1,0 +1,22 @@
+namespace rpc
+
+struct Work {
+    path: str = ""
+    remaining: u64 = 500_000
+    items: u64 = 0
+}
+
+fn Work.spend(mut w: Work, amount: u64) fails { Error } {
+    if amount > w.remaining { fail .Limit }
+    w.remaining -= amount
+}
+
+fn Work.count(mut w: Work, n: u64) fails { Error } {
+    if n > MAX_FIELDS - w.items { fail .Limit }
+    w.items += n
+}
+
+fn step(path: str, name: str) -> str {
+    if path.len > 380 { return path.clone() }
+    "$path/$name"
+}

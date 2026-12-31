@@ -1,0 +1,133 @@
+/// Keep integer text exact, including quoted 64-bit values. The writer
+/// applies ordinary proto3 defaults only to fields with implicit presence.
+namespace rpc
+
+priv fn numeric(v: std.json.Value) -> str fails { Error } {
+    if v is .Number { value } { return value.text.clone() }
+    let .Some(s) = v.as_str_view() else { fail .Value }
+    if s.len == 0 || s.trim().len != s.len { fail .Value }
+    s.clone()
+}
+
+priv fn as_u32(v: std.json.Value) -> u32 fails { Error } {
+    let text = numeric(v)?
+    let .Ok(n) = try std.json.decode<u32>(text) else { fail .Value }
+    n
+}
+
+priv fn as_i32(v: std.json.Value) -> i32 fails { Error } {
+    let text = numeric(v)?
+    let .Ok(n) = try std.json.decode<i32>(text) else { fail .Value }
+    n
+}
+
+priv fn as_i64(v: std.json.Value) -> i64 fails { Error } {
+    let text = numeric(v)?
+    let .Ok(n) = try std.json.decode<i64>(text) else { fail .Value }
+    n
+}
+
+priv fn as_u64(v: std.json.Value) -> u64 fails { Error } {
+    let text = numeric(v)?
+    let .Ok(n) = try std.json.decode<u64>(text) else { fail .Value }
+    n
+}
+
+priv fn as_f32(v: std.json.Value) -> f32 fails { Error } {
+    let text = numeric(v)?
+    if text == "NaN" { return std.f32.NAN }
+    if text == "Infinity" { return std.f32.INFINITY }
+    if text == "-Infinity" { return std.f32.NEG_INFINITY }
+    let .Ok(n) = try std.json.decode<f32>(text) else { fail .Value }
+    n
+}
+
+priv fn as_f64(v: std.json.Value) -> f64 fails { Error } {
+    let text = numeric(v)?
+    if text == "NaN" { return std.f64.NAN }
+    if text == "Infinity" { return std.f64.INFINITY }
+    if text == "-Infinity" { return std.f64.NEG_INFINITY }
+    let .Ok(n) = try std.json.decode<f64>(text) else { fail .Value }
+    n
+}
+
+priv fn as_bool(v: std.json.Value) -> bool fails { Error } {
+    let .Some(b) = v.as_bool() else { fail .Value }
+    b
+}
+
+fn Schema.enum_number(s: Schema, id: u64, v: std.json.Value, mut budget: Work) -> i32 fails { Error } {
+    if v.is_number() { return as_i32(v)? }
+    let .Some(name) = v.as_str_view() else { fail .Value }
+    let options = s.enums[id].values
+    budget.spend(options.len())?
+    for entry in options { if entry.name == name { return entry.number } }
+    fail .Value
+}
+
+fn scalar(mut w: proto.Writer, tag: proto.FieldNumber, kind: proto.gen.Scalar, value: std.json.Value,
+    present: bool) fails { Error } {
+    match kind {
+        .Int32 => {
+            let n = as_i32(value)?
+            if present { w.present_int32(tag, n) } else { w.int32(tag, n) }
+        }
+        .Int64 => {
+            let n = as_i64(value)?
+            if present { w.present_int64(tag, n) } else { w.int64(tag, n) }
+        }
+        .Uint32 => {
+            let n = as_u32(value)?
+            if present { w.present_uint32(tag, n) } else { w.uint32(tag, n) }
+        }
+        .Uint64 => {
+            let n = as_u64(value)?
+            if present { w.present_uint64(tag, n) } else { w.uint64(tag, n) }
+        }
+        .Sint32 => {
+            let n = as_i32(value)?
+            if present { w.present_sint32(tag, n) } else { w.sint32(tag, n) }
+        }
+        .Sint64 => {
+            let n = as_i64(value)?
+            if present { w.present_sint64(tag, n) } else { w.sint64(tag, n) }
+        }
+        .Fixed32 => {
+            let n = as_u32(value)?
+            if present { w.present_fixed32(tag, n) } else { w.fixed32(tag, n) }
+        }
+        .Fixed64 => {
+            let n = as_u64(value)?
+            if present { w.present_fixed64(tag, n) } else { w.fixed64(tag, n) }
+        }
+        .Sfixed32 => {
+            let n = as_i32(value)?
+            if present { w.present_sfixed32(tag, n) } else { w.sfixed32(tag, n) }
+        }
+        .Sfixed64 => {
+            let n = as_i64(value)?
+            if present { w.present_sfixed64(tag, n) } else { w.sfixed64(tag, n) }
+        }
+        .Float => {
+            let n = as_f32(value)?
+            if present { w.present_float(tag, n) } else { w.float(tag, n) }
+        }
+        .Double => {
+            let n = as_f64(value)?
+            if present { w.present_double(tag, n) } else { w.double(tag, n) }
+        }
+        .Bool => {
+            let n = as_bool(value)?
+            if present { w.present_bool(tag, n) } else { w.bool(tag, n) }
+        }
+        .String => {
+            let .Some(text) = value.as_str_view() else { fail .Value }
+            if present { w.present_string(tag, text) } else { w.string(tag, text) }
+        }
+        .Bytes => {
+            let .Some(text) = value.as_str_view() else { fail .Value }
+            let .Ok(bytes) = try std.enc.base64_decode_vec(text, .Standard) else { fail .Value }
+            if present { w.present_bytes(tag, bytes.view_of()) } else { w.bytes(tag, bytes.view_of()) }
+        }
+    }
+}

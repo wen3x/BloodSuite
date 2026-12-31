@@ -1,0 +1,68 @@
+namespace rpc
+
+fn encoded_text(s: Schema, method: u64, side: Side, text: str) -> str {
+    let result = s.encode_message(method, side, text)
+    if result.error is .Some(reason) { return reason.message() }
+    std.enc.hex_str(result.bytes.view_of())
+}
+
+test "wire bytes preserve 64-bit IDs, optional false, empty oneof, packed enum and map entries" {
+    let s = notes()?
+    assert encoded_text(s, 0, .Request, r#"{"id":"42","includeLabels":true}"#) == "082a1001"
+    assert encoded_text(s, 0, .Request, r#"{"id":42,"include_labels":false}"#) == "082a"
+    assert encoded_text(s, 0, .Response, r#"{"id":"18446744073709551615","title":"A","pinned":false,"labels":["WORK","HOME"],"metadata":{"x":"y"},"displayName":""}"#) ==
+        "08ffffffffffffffffff011201411800220201022a060a01781201793200"
+    assert encoded_text(s, 0, .Response, r#"{"children":[{"title":"t"}],"picture":"AP8="}"#) == "42031201744a0200ff"
+    assert encoded_text(s, 0, .Response, r#"{"votes":5}"#) == "5005"
+    assert encoded_text(s, 0, .Response, r#"{"vote_count":5}"#) == "5005"
+    assert encoded_text(s, 0, .Response, r#"{"title":null,"id":"0","children":[]}"#) == ""
+}
+
+test "never publish partly encoded bytes or values in diagnostics" {
+    let s = notes()?
+    let result = s.encode_message(0, .Response, r#"{"id":42,"children":[{"title":"ok"},{"labels":["WORK","private-value"]}]}"#)
+    assert result.error == .Some(.Value) && result.bytes.len() == 0
+    assert result.path == "notes.v1.Note/children/1/labels/1"
+    assert s.encode_message(0, .Response, r#"{"displayName":"A","userId":2}"#).error == .Some(.Oneof)
+    assert s.encode_message(0, .Response, r#"{"displayName":null,"userId":"9"}"#).ok()
+    assert s.encode_message(0, .Response, r#"{"votes":2,"vote_count":3}"#).error == .Some(.Duplicate)
+    assert s.encode_message(0, .Response, r#"{"metadata":{"x":"1","x":"2"}}"#).error == .Some(.Map)
+    assert s.encode_message(0, .Response, r#"{"private-field":"private-value"}"#).path == "notes.v1.Note"
+    for input in [
+        r#"{"id":"18446744073709551616"}"#, r#"{"id":-1}"#, r#"{"id":" 42 "}"#, r#"{"pinned":"true"}"#,
+        r#"{"picture":"not-base64"}"#, r#"{"labels":[null]}"#, r#"{"children":[false]}"#,
+        r#"{"title":true}"#, r#"{"votes":2147483648}"#, r#"{"title":"ok","title":null}"#, "[]", "true", "{", "{}{}"
+    ] {
+        let rejected = s.encode_message(0, .Response, input)
+        assert !rejected.ok() && rejected.bytes.len() == 0
+    }
+    assert s.encode_message(5, .Request, "{}").error == .Some(.Method)
+    assert s.encode_message(0, .Response, std.text.repeat("x", MAX_MESSAGE + 1)).error == .Some(.Limit)
+    let too_many = std.text.repeat("1,", MAX_FIELDS)
+    assert s.encode_message(0, .Response, "{\"labels\":[$too_many 0]}").error == .Some(.Limit)
+}
+
+fn scalar_schema() -> Schema fails { Error } {
+    parse(r#"syntax = "proto3";
+        message Values {
+            double a=1; float b=2; int32 c=3; int64 d=4;
+            uint32 e=5; uint64 f=6; sint32 g=7; sint64 h=8;
+            fixed32 i=9; fixed64 j=10; sfixed32 k=11; sfixed64 l=12;
+            bool m=13; string n=14; bytes o=15;
+        }
+        service Echo { rpc Test(Values) returns (Values); }"#)?
+}
+
+test "fixed width, zigzag, explicit zero list entries and unpacked numeric values" {
+    let s = scalar_schema()?
+    assert encoded_text(s, 0, .Request, r#"{"a":1.5,"b":-2.0,"g":-1,"h":"-2","i":42,"k":-1}"#) ==
+        "09000000000000f83f15000000c0380140034d2a0000005dffffffff"
+    let extra = parse(r#"syntax = "proto3"; message A {
+        repeated int32 x = 1 [packed=false];
+        repeated string names = 2;
+        repeated sint32 y = 3;
+        map<bool,int64> flags = 4;
+    } service E { rpc Save(A) returns (A); }"#)?
+    assert encoded_text(extra, 0, .Request, r#"{"x":[0,1],"names":["","X"],"y":[-1,0,1],"flags":{"false":"0"}}"#) ==
+        "0800080112001201581a03010002220408001000"
+}
