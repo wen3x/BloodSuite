@@ -26,6 +26,7 @@ pub enum Error {
     Frame
     Compression
     Multiple
+    Array
     Empty
 }
 
@@ -47,6 +48,7 @@ pub fn Error.message(e: Error) -> str {
         .Frame => "Invalid or incomplete gRPC frame."
         .Compression => "Compressed gRPC frames require a negotiated codec."
         .Multiple => "Expected one message on this side of the method."
+        .Array => "Use a JSON array on the streaming side of this method."
         .Empty => "No message data recorded."
     }
 }

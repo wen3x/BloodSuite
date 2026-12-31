@@ -3,6 +3,7 @@
 namespace rpc
 
 pub struct Encoded {
+    count: u64 = 0
     bytes: Vec<u8> = []
     error: Option<Error> = .None
     path: str = ""
@@ -119,7 +120,7 @@ pub fn Schema.encode_message(s: Schema, method: u64, side: Side, text: str) -> E
     let work = Work { path: s.messages[id].name.clone() }
     let result = try s.write_object(id, value, mut w, 0, mut work)
     match result {
-        .Ok(_) => Encoded { bytes: w.finish() }
+        .Ok(_) => Encoded { count: 1, bytes: w.finish() }
         .Err(reason) => Encoded { error: .Some(reason), path: move work.path }
     }
 }

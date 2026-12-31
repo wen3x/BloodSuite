@@ -1,0 +1,44 @@
+namespace rpc
+
+test "frame the unary call and respect independent streaming directions" {
+    let s = notes()?
+    let single = s.encode_frames(0, .Request, r#"{"id":"42","includeLabels":true}"#)
+    assert single.ok() && single.count == 1
+    assert std.enc.hex_str(single.bytes.view_of()) == "0000000004082a1001"
+    let read = s.decode_frames(0, .Request, single.bytes.view_of())
+    assert read.ok() && read.count == 1 && read.text == r#"{"id":"42","includeLabels":true}"#
+    let rows = s.encode_frames(2, .Response, r#"[ {"title":"A"}, {}, {"id":2} ]"#)
+    assert rows.ok() && rows.count == 3
+    assert std.enc.hex_str(rows.bytes.view_of()) == "0000000003120141000000000000000000020802"
+    assert s.decode_frames(2, .Response, rows.bytes.view_of()).text == r#"[{"title":"A"},{},{"id":"2"}]"#
+    assert s.decode_frames(3, .Request, rows.bytes.view_of()).count == 3
+    assert s.decode_frames(4, .Response, rows.bytes.view_of()).count == 3
+    assert s.decode_frames(1, .Request, rows.bytes.view_of()).error == .Some(.Multiple)
+    assert s.encode_frames(3, .Request, "{}").error == .Some(.Array)
+    assert s.encode_frames(3, .Response, "{}").ok()
+}
+
+test "empty messages and streams are distinct and late frame errors discard the whole result" {
+    let s = notes()?
+    let empty: Vec<u8> = []
+    assert s.decode_frames(2, .Request, empty.view_of()).error == .Some(.Empty)
+    assert s.decode_frames(2, .Response, empty.view_of()).text == "[]"
+    assert s.encode_frames(4, .Response, "[]").bytes.len() == 0
+    assert s.encode_frames(4, .Response, "[{}]").bytes.len() == 5
+    for hex in [
+        "00", "00000000", "0000000001", "00ffffffff", "0100000000", "8000000000",
+        "000000000000", "0000000000000000000100", "0000000000000000000108"
+    ] {
+        let data = std.enc.hex_decode_vec(hex)?
+        let decoded = s.decode_frames(4, .Response, data.view_of())
+        assert !decoded.ok() && decoded.text == "" && decoded.count == 0
+    }
+    let bad = s.encode_frames(4, .Response, r#"[{"title":"test"},{"id":"x"}]"#)
+    assert bad.error == .Some(.Value) && bad.count == 0 && bad.bytes.len() == 0
+    assert bad.path == "Message 2   /   notes.v1.Note/id"
+    assert !s.encode_frames(4, .Response, "[{}]null").ok()
+    let oversize = std.text.repeat("{},", MAX_FRAMES)
+    assert s.encode_frames(4, .Request, "[$oversize{}]").error == .Some(.Limit)
+    let too_many = std.enc.hex_decode_vec(std.text.repeat("0000000000", MAX_FRAMES + 1))?
+    assert s.decode_frames(4, .Response, too_many.view_of()).error == .Some(.Limit)
+}

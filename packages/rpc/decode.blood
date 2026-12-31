@@ -3,6 +3,7 @@
 namespace rpc
 
 pub struct Decoded {
+    count: u64 = 0
     text: str = ""
     error: Option<Error> = .None
     path: str = ""
@@ -119,7 +120,7 @@ pub fn Schema.decode_message(s: Schema, method: u64, side: Side, data: [u8]) -> 
     let work = Work { path: s.messages[id].name.clone() }
     let result = try s.read_wire(id, data, mut work)
     match move result {
-        .Ok(text) => Decoded { text: move text }
+        .Ok(text) => Decoded { count: 1, text: move text }
         .Err(reason) => Decoded { error: .Some(reason), path: move work.path }
     }
 }

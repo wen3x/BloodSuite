@@ -1,0 +1,80 @@
+/// One uncompressed gRPC body with one or more length-prefixed messages.
+/// Stream-side JSON uses an array, even when only one message is present.
+namespace rpc
+
+pub const MAX_FRAMES: u64 = 128
+
+priv fn indexed(path: str, i: u64, stream: bool) -> str {
+    if !stream { return path.clone() }
+    "Message ${i + 1}   /   $path"
+}
+
+priv fn Encoded.add_frame(mut out: Encoded, item: Encoded) -> bool {
+    if out.bytes.len() + 5 + item.bytes.len() > MAX_MESSAGE { return false }
+    out.bytes.push_byte(0)
+    out.bytes.push_u32_be(item.bytes.len().to_u32())
+    out.bytes.push_bytes(item.bytes.view_of())
+    out.count += 1
+    true
+}
+
+priv fn Schema.encode_stream(s: Schema, method: u64, side: Side, text: str) -> Encoded fails { std.json.Bad } {
+    let p = std.json.Pull.with_surrogates(text, .Reject)
+    if p.peek_kind()? != .Array { return Encoded { error: .Some(.Array) } }
+    p.enter_array()?
+    let out = Encoded {}
+    while p.next_elem_kind()? is .Some(_) {
+        if out.count >= MAX_FRAMES { return Encoded { error: .Some(.Limit) } }
+        let len = p.read_raw()?.len
+        let end = p.offset()
+        let item = s.encode_message(method, side, text[end - len..end])
+        if !item.ok() { return Encoded { error: item.error, path: indexed(item.path, out.count, true) } }
+        if !out.add_frame(item) { return Encoded { error: .Some(.Limit) } }
+    }
+    if !p.at_end() { return Encoded { error: .Some(.Syntax) } }
+    move out
+}
+
+pub fn Schema.encode_frames(s: Schema, method: u64, side: Side, text: str) -> Encoded {
+    if method >= s.methods.len() { return Encoded { error: .Some(.Method) } }
+    if text.len > MAX_MESSAGE { return Encoded { error: .Some(.Limit) } }
+    if s.methods[method].streaming(side) {
+        let .Ok(result) = try s.encode_stream(method, side, text) else { return Encoded { error: .Some(.Syntax) } }
+        return move result
+    }
+    let item = s.encode_message(method, side, text)
+    if !item.ok() { return move item }
+    let out = Encoded {}
+    if !out.add_frame(item) { return Encoded { error: .Some(.Limit) } }
+    move out
+}
+
+pub fn Schema.decode_frames(s: Schema, method: u64, side: Side, bytes: [u8]) -> Decoded {
+    if method >= s.methods.len() { return Decoded { error: .Some(.Method) } }
+    if bytes.len > MAX_MESSAGE { return Decoded { error: .Some(.Limit) } }
+    let stream = s.methods[method].streaming(side)
+    if bytes.len == 0 && !stream { return Decoded { error: .Some(.Empty) } }
+    let i = 0u64
+    let out = Decoded {}
+    while i < bytes.len {
+        if out.count >= MAX_FRAMES { return Decoded { error: .Some(.Limit) } }
+        if !stream && out.count > 0 { return Decoded { error: .Some(.Multiple) } }
+        if bytes.len - i < 5 { return Decoded { error: .Some(.Frame) } }
+        if bytes[i] == 1 { return Decoded { error: .Some(.Compression) } }
+        if bytes[i] != 0 { return Decoded { error: .Some(.Frame) } }
+        let length = std.bytes.load_u32_be(bytes, i + 1).to_u64()
+        i += 5
+        if length > bytes.len - i { return Decoded { error: .Some(.Frame) } }
+        let item = s.decode_message(method, side, bytes[i..i + length])
+        if !item.ok() { return Decoded { error: item.error, path: indexed(item.path, out.count, stream) } }
+        if out.text.len + item.text.len + (if stream { 3u64 } else { 0u64 }) > MAX_MESSAGE {
+            return Decoded { error: .Some(.Limit) }
+        }
+        if out.count != 0 { out.text.push(",") }
+        out.text.push(item.text)
+        out.count += 1
+        i += length
+    }
+    if stream { out.text = "[${out.text}]" }
+    move out
+}
