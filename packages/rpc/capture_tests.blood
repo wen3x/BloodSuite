@@ -1,0 +1,58 @@
+namespace rpc
+
+priv fn watch() -> wire.Exchange {
+    wire.Exchange {
+        request: wire.Request {
+            method: "POST", url: "https://private.example/notes.v1.Notes/Watch?private"
+            headers: [
+                wire.Header { name: "Cookie", value: "private" }
+                wire.Header { name: "Content-Type", value: "application/grpc+proto" }
+            ]
+            body: wire.Body { encoding: "base64", content: .Some("AAAAAAIIKg==") }
+        }
+        response: wire.Response {
+            status: 200
+            body: wire.Body { mime: "Application/grpc; version=1", encoding: "base64", content: .Some("AAAAAAMSAUEAAAAAAA==") }
+        }
+    }
+}
+
+test "inspect either side of a recorded call and keep metadata out of the selected message" {
+    let a = Session.empty()
+    let record = watch()
+    assert a.capture(record, .Request) == .NoSchema
+    a = Session.open("notes.proto", notes()?)
+    a.filter("Find")
+    assert a.capture(record, .Response) == .Ready
+    assert a.selected == .Some(2) && a.query == "" && a.side == .Response && !a.bare
+    assert a.json == r#"[{"title":"A"},{}]"#
+    assert a.preview is .Some(p) && p.count == 2 && p.original && !p.pretty.contains("private")
+    assert a.capture(record, .Request) == .Ready
+    assert a.side == .Request && !a.bare && a.json == r#"{"id":"42"}"#
+    assert a.edit(r#"{"id":"9"}"#)
+    a.choose(.Response, false)
+    assert a.capture(record, .Request) == .Changed && a.side == .Response
+    assert a.capture(record, .Request, true) == .Ready && a.json == r#"{"id":"42"}"#
+    assert record.request.url.contains("private")
+}
+
+test "unsupported, ambiguous or incomplete HAR messages leave the editor intact" {
+    let a = Session.open("notes.proto", notes()?)
+    let r = watch()
+    let original = a.json.clone()
+    r.request.method = "GET"
+    assert a.capture(r, .Request) == .NoMatch
+    r.request.method = "POST"
+    r.response.source = .Cancelled
+    assert a.capture(r, .Response) == .Missing
+    r.request.body.mime = "application/grpc-web"
+    assert a.capture(r, .Request) == .Media
+    r.request.body.mime = "application/grpc"
+    r.request.body.content = .Some("AAAAAAMIKg==")
+    assert a.capture(r, .Request) == .Invalid(.Frame)
+    r.request.body.content = .None
+    assert a.capture(r, .Request) == .Missing
+    assert a.selected == .Some(0) && a.json == original && a.changed() == 0
+    r.request.body = wire.Body { mime: "application/x-protobuf", encoding: "base64", content: .Some("CCo=") }
+    assert a.capture(r, .Request) == .Ready && a.bare && a.json == r#"{"id":"42"}"#
+}

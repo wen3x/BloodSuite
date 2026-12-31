@@ -1,0 +1,95 @@
+/// Read only the chosen side of a recorded call. Avoid retaining headers,
+/// authority or query data. Resolve and decode fully before replacing a draft.
+namespace rpc
+
+@derive(Copy, Eq)
+pub enum Capture {
+    Ready
+    NoSchema
+    NoMatch
+    Missing
+    Media
+    Invalid(Error)
+    Changed
+    Full
+}
+
+pub fn Capture.message(c: Capture) -> str {
+    match c {
+        .Ready => "Decoded the selected message"
+        .NoSchema => "Open a local .proto schema first"
+        .NoMatch => "No exact POST method path in this RPC schema"
+        .Missing => "The selected side has no recorded body"
+        .Media => "Expected application/grpc or application/protobuf"
+        .Invalid(reason) => reason.message()
+        .Changed => "Repeat to replace the edited RPC draft"
+        .Full => "Reset an RPC draft before importing another"
+    }
+}
+
+priv fn framing(body: wire.Body, headers: Vec<wire.Header>) -> Option<bool> {
+    let source = ""
+    if body.mime.len > 256 { return .None }
+    if body.mime != "" { source = body.mime.clone() }
+    else {
+        for h in headers {
+            if h.name.len == 12 && std.text.lower(h.name) == "content-type" {
+                if source != "" || h.value.len > 256 { return .None }
+                source = h.value.clone()
+            }
+        }
+    }
+    let end = std.text.find(source, ";") ?? source.len
+    match std.text.lower(source[..end].trim()) {
+        "application/grpc" | "application/grpc+proto" => .Some(false)
+        "application/protobuf" | "application/x-protobuf" => .Some(true)
+        _ => .None
+    }
+}
+
+priv fn body_bytes(body: wire.Body, raw: str) -> Vec<u8> fails { Error } {
+    if body.encoding == "base64" { return base64_bytes(raw)? }
+    if body.encoding != "" { fail .Base64 }
+    if raw.len > MAX_MESSAGE { fail .Limit }
+    let bytes: [u8] = raw
+    bytes.to_vec()
+}
+
+priv fn Session.receive(mut a: Session, method: u64, side: Side, body: wire.Body, headers: Vec<wire.Header>,
+    replace: bool) -> Capture {
+    let .Some(s) = a.schema else { return .NoSchema }
+    let .Some(raw) = body.content else { return .Missing }
+    let .Some(bare) = framing(body, headers) else { return .Media }
+    let bytes = match try body_bytes(body, raw) {
+        .Err(reason) => return .Invalid(reason)
+        .Ok(data) => move data
+    }
+    let result = if bare { s.decode_message(method, side, bytes.view_of()) }
+        else { s.decode_frames(method, side, bytes.view_of()) }
+    if result.error is .Some(reason) { return .Invalid(reason) }
+    let key = draft_key(method, side, bare)
+    if a.slot(key) is .Some(i) {
+        if !replace && a.drafts[i].json != result.text { return .Changed }
+    } else if a.changed() >= MAX_DRAFTS && result.text != s.example(method, side, bare) {
+        return .Full
+    }
+    let value = preview(bytes.view_of(), result.text, result.count, true)
+    a.filter("")
+    a.choose(side, bare)
+    a.select(method)
+    if !a.edit(move result.text) { return .Full }
+    a.preview = .Some(move value)
+    .Ready
+}
+
+pub fn Session.capture(mut a: Session, record: wire.Exchange, side: Side, replace: bool = false) -> Capture {
+    let .Some(s) = a.schema else { return .NoSchema }
+    let request = record.request
+    if request.url.len > 65_536 || request.method != "POST" { return .NoMatch }
+    let .Ok(url) = try std.url.parse_view(request.url) else { return .NoMatch }
+    if url.scheme != "http" && url.scheme != "https" { return .NoMatch }
+    let .Some(method) = s.find(url.path) else { return .NoMatch }
+    if side == .Request { return a.receive(method, side, request.body, request.headers, replace) }
+    if record.response.source != .Recorded { return .Missing }
+    a.receive(method, side, record.response.body, record.response.headers, replace)
+}

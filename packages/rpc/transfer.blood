@@ -13,12 +13,19 @@ pub fn Schema.to_base64(s: Schema, id: u64, side: Side, text: str, bare: bool) -
     .Ok(std.enc.base64_str(encoded.bytes.view_of(), .Standard))
 }
 
-pub fn Schema.from_base64(s: Schema, id: u64, side: Side, text: str, bare: bool) -> Decoded {
-    if text.len > MAX_BASE64 { return Decoded { error: .Some(.Limit) } }
+fn base64_bytes(text: str) -> Vec<u8> fails { Error } {
+    if text.len > MAX_BASE64 { fail .Limit }
     // Allow CRLF and LF wrapping from tools such as base64(1).
     let single = std.text.replace(std.text.replace(text, "\n", ""), "\r", "")
-    let .Ok(bytes) = try std.enc.base64_decode_vec(single, .Standard) else {
-        return Decoded { error: .Some(.Base64) }
+    let .Ok(bytes) = try std.enc.base64_decode_vec(single, .Standard) else { fail .Base64 }
+    if bytes.len() > MAX_MESSAGE { fail .Limit }
+    move bytes
+}
+
+pub fn Schema.from_base64(s: Schema, id: u64, side: Side, text: str, bare: bool) -> Decoded {
+    let bytes = match try base64_bytes(text) {
+        .Err(reason) => return Decoded { error: .Some(reason) }
+        .Ok(data) => move data
     }
     if bare { s.decode_message(id, side, bytes.view_of()) } else { s.decode_frames(id, side, bytes.view_of()) }
 }

@@ -1,0 +1,70 @@
+namespace rpc
+
+test "switch directions, framing and filters without leaking stale previews into the next RPC draft" {
+    let a = Session.open("local.proto", notes()?)
+    assert a.selected == .Some(0) && a.ids.len() == 5 && a.key() == 0
+    assert a.json == r#"{"id":"42","includeLabels":true}"#
+    a.convert()
+    assert a.preview is .Some(p) && !p.original && p.size == 9 && p.base64 == "AAAAAAQIKhAB"
+    assert a.edit(r#"{"id":"7"}"#) && a.preview is .None && a.changed() == 1
+    a.choose(.Response, false)
+    assert a.key() == 2 && a.json.contains("displayName") && !a.json.contains("userId")
+    a.convert()
+    assert a.preview is .Some(p) && p.count == 1
+    a.choose(.Request, true)
+    assert a.key() == 1 && a.preview is .None && a.json.contains("42")
+    a.convert()
+    assert a.preview is .Some(p) && p.hex == "082a1001"
+    assert a.edit("{}") && a.changed() == 2
+    a.filter("watch")
+    a.choose(.Response, false)
+    assert a.selected == .Some(2) && a.json.starts_with("[{")
+    a.filter("missing")
+    assert a.ids.len() == 0 && a.selected == .Some(2)
+    a.filter("")
+    a.select(0)
+    a.choose(.Request, false)
+    assert a.json == r#"{"id":"7"}"# && a.preview is .None
+    a.reset()
+    assert a.changed() == 1 && a.modified(0)
+    a.choose(.Request, true)
+    a.reset()
+    assert a.changed() == 0
+}
+
+test "Base64 import retains the exact bytes until an edit and never replaces a draft on failure" {
+    let a = Session.open("local.proto", notes()?)
+    assert a.paste_bytes("AAAAAAQI\r\nKhAB")
+    assert a.json == r#"{"id":"42","includeLabels":true}"#
+    assert a.preview is .Some(p) && p.original && p.hex == "0000000004082a1001"
+    assert !a.paste_bytes("bad") && a.problem != ""
+    assert a.preview is .Some(p) && p.original && p.base64 == "AAAAAAQIKhAB"
+    assert a.edit(r#"{"id":false}"#) && a.preview is .None
+    a.convert()
+    assert a.preview is .None && a.problem.contains("Lookup/id")
+    a.reset()
+    a.choose(.Request, true)
+    assert a.paste_bytes("EAEIKg==") && a.preview is .Some(p) && p.hex == "1001082a"
+    a.convert()
+    assert a.preview is .Some(p) && p.hex == "082a1001"
+}
+
+test "examples are bounded, valid and respect streaming and presence across all methods" {
+    let s = notes()?
+    for i in 0..s.methods.len() {
+        for side in [Side.Request, Side.Response] {
+            for bare in [false, true] {
+                let data = s.example(i, side, bare)
+                let .Ok(raw) = s.to_base64(i, side, data, bare) else { assert false; return }
+                let back = s.from_base64(i, side, raw, bare)
+                assert back.ok() && back.count == 1
+                assert data.starts_with("[") == (!bare && s.methods[i].streaming(side))
+            }
+        }
+    }
+    assert s.find("/notes.v1.Notes/Watch") == .Some(2)
+    assert s.find("https://example.test/notes.v1.Notes/Watch") is .None
+    assert s.from_base64(0, .Request, std.text.repeat("A", MAX_BASE64 + 1), false).error == .Some(.Limit)
+    assert s.field_type(s.messages[1].fields[4]) == "map<string, string>"
+    assert s.field_type(s.messages[1].fields[3]) == "repeated notes.v1.Label"
+}

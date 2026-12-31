@@ -1,0 +1,167 @@
+/// Keep separate JSON drafts for each RPC method, direction and framing.
+/// Wire previews always belong to the exact draft displayed in the editor.
+namespace rpc
+
+pub const MAX_DRAFTS: u64 = 32
+
+priv struct Draft {
+    key: u64
+    json: str
+}
+
+pub struct Preview {
+    base64: str
+    hex: str
+    pretty: str
+    size: u64
+    count: u64
+    original: bool
+}
+
+pub struct Session {
+    schema: Option<Schema> = .None
+    name: str = ""
+    query: str = ""
+    ids: Vec<u64> = []
+    cursor: u64 = 0
+    selected: Option<u64> = .None
+    side: Side = .Request
+    bare: bool = false
+    json: str = ""
+    preview: Option<Preview> = .None
+    problem: str = ""
+    priv initial: str = ""
+    priv drafts: Vec<Draft> = []
+}
+
+pub fn Session.empty() -> Session { Session {} }
+
+pub fn Session.open(move name: str, move schema: Schema) -> Session {
+    let a = Session { schema: .Some(move schema), name: move name }
+    a.filter("")
+    move a
+}
+
+pub fn Session.changed(a: Session) -> u64 { a.drafts.len() }
+
+fn draft_key(id: u64, side: Side, bare: bool) -> u64 {
+    id * 4 + (if side == .Request { 0u64 } else { 2u64 }) + (if bare { 1u64 } else { 0u64 })
+}
+
+pub fn Session.key(a: Session) -> u64 { draft_key(a.selected ?? 0, a.side, a.bare) }
+
+fn Session.slot(a: Session, key: u64) -> Option<u64> {
+    for i in 0..a.drafts.len() { if a.drafts[i].key == key { return .Some(i) } }
+    .None
+}
+
+pub fn Session.modified(a: Session, id: u64) -> bool {
+    for saved in a.drafts { if saved.key / 4 == id { return true } }
+    false
+}
+
+fn Session.refresh(mut a: Session) {
+    a.problem = ""
+    a.preview = .None
+    let .Some(s) = a.schema else { return }
+    let .Some(id) = a.selected else { return }
+    a.initial = s.example(id, a.side, a.bare)
+    a.json = match a.slot(a.key()) {
+        .Some(ix) => a.drafts[ix].json.clone()
+        .None => a.initial.clone()
+    }
+}
+
+pub fn Session.select(mut a: Session, pos: u64) {
+    if pos >= a.ids.len() { return }
+    a.cursor = pos
+    if a.selected == .Some(a.ids[pos]) { return }
+    a.selected = .Some(a.ids[pos])
+    a.refresh()
+}
+
+pub fn Session.filter(mut a: Session, move query: str) {
+    if query.len > 256 { return }
+    let .Some(s) = a.schema else { return }
+    a.ids = s.select(query)
+    a.query = move query
+    let current = for pos in 0..a.ids.len() {
+        if a.selected == .Some(a.ids[pos]) { break pos }
+    } else { 0u64 }
+    if a.ids.len() > 0 { a.select(current) }
+}
+
+pub fn Session.choose(mut a: Session, side: Side, bare: bool) {
+    if side == a.side && bare == a.bare { return }
+    a.side = side
+    a.bare = bare
+    a.refresh()
+}
+
+pub fn Session.edit(mut a: Session, move text: str) -> bool {
+    if a.selected is .None { return false }
+    if text.len > MAX_MESSAGE || text.contains("\r") || text.contains("\n") {
+        a.problem = "Enter one line of JSON up to 64 KiB."
+        return false
+    }
+    let key = a.key()
+    if a.slot(key) is .Some(i) {
+        if text == a.initial {
+            if (try a.drafts.remove(i)) is .Err(_) { return false }
+        } else { a.drafts[i].json = text.clone() }
+    } else if text != a.initial {
+        if a.changed() >= MAX_DRAFTS { a.problem = "Reset an edited draft before adding another."; return false }
+        a.drafts.push(Draft { key, json: text.clone() })
+    }
+    a.json = move text
+    a.preview = .None
+    a.problem = ""
+    true
+}
+
+pub fn Session.reset(mut a: Session) {
+    let raw = a.initial.clone()
+    let _ = a.edit(move raw)
+}
+
+fn issue(path: str, reason: Error) -> str {
+    if path == "" { return reason.message() }
+    "$path   /   ${reason.message()}"
+}
+
+fn preview(data: [u8], raw: str, count: u64, original: bool) -> Preview {
+    let pretty = std.json.format_pretty(raw) ?? raw.clone()
+    Preview {
+        base64: std.enc.base64_str(data, .Standard), hex: std.enc.hex_str(data)
+        pretty: move pretty, size: data.len, count, original
+    }
+}
+
+pub fn Session.convert(mut a: Session) {
+    a.preview = .None
+    let .Some(s) = a.schema else { return }
+    let .Some(id) = a.selected else { return }
+    let result = if a.bare { s.encode_message(id, a.side, a.json) } else { s.encode_frames(id, a.side, a.json) }
+    if result.error is .Some(reason) { a.problem = issue(result.path, reason); return }
+    let bytes = result.bytes.view_of()
+    let back = if a.bare { s.decode_message(id, a.side, bytes) } else { s.decode_frames(id, a.side, bytes) }
+    if back.error is .Some(reason) { a.problem = issue(back.path, reason); return }
+    a.preview = .Some(preview(bytes, back.text, result.count, false))
+    a.problem = ""
+}
+
+pub fn Session.paste_bytes(mut a: Session, text: str) -> bool {
+    let .Some(s) = a.schema else { return false }
+    let .Some(id) = a.selected else { return false }
+    let bytes = match try base64_bytes(text) {
+        .Err(reason) => { a.problem = reason.message(); return false }
+        .Ok(data) => move data
+    }
+    let result = if a.bare { s.decode_message(id, a.side, bytes.view_of()) }
+        else { s.decode_frames(id, a.side, bytes.view_of()) }
+    if result.error is .Some(reason) { a.problem = issue(result.path, reason); return false }
+    let value = preview(bytes.view_of(), result.text, result.count, true)
+    if !a.edit(move result.text) { return false }
+    a.preview = .Some(move value)
+    true
+}

@@ -1,0 +1,56 @@
+/// Minimal editable values for a selected input or output. The sample
+/// budget is independent of parsing and encoding; recursive branches stop.
+namespace rpc
+
+pub fn Schema.field_type(s: Schema, field: Field) -> str {
+    let name = s.type_name(field.typ)
+    if field.key is .Some(k) { return "map<${k.proto_name()}, $name>" }
+    if field.repeated { return "repeated $name" }
+    if field.group != "" { return "$name   /   ${field.group}" }
+    if field.optional { return "optional $name" }
+    move name
+}
+
+priv fn Schema.placeholder(s: Schema, typ: Type, depth: u64, mut budget: u64) -> str fails { Error } {
+    if budget == 0 { fail .Limit }
+    budget -= 1
+    match typ {
+        .Message(id) => {
+            if depth >= 3 { return "{}" }
+            s.sample_object(id, depth + 1, mut budget)?
+        }
+        .Enum(id) => {
+            let values = s.enums[id].values
+            if values.len() == 0 { fail .Schema }
+            let ix = if values.len() > 1 { 1u64 } else { 0u64 }
+            std.json.encode(values[ix].name)
+        }
+        .Scalar(.Bool) => "true"
+        .Scalar(.String) => "\"Example\""
+        .Scalar(.Bytes) => "\"AQI=\""
+        .Scalar(.Int64) | .Scalar(.Uint64) | .Scalar(.Fixed64) | .Scalar(.Sfixed64) | .Scalar(.Sint64) => "\"42\""
+        .Scalar(_) => "1"
+    }
+}
+
+priv fn Schema.sample_object(s: Schema, id: u64, depth: u64, mut budget: u64) -> str fails { Error } {
+    let out = ""
+    let groups = std.Set.new<str>()
+    for f in s.messages[id].fields {
+        if f.group != "" && !groups.insert_str_view(f.group) { continue }
+        let name = std.json.encode(f.json_name)
+        let raw = if f.key is .Some(_) { "{}" } else { s.placeholder(f.typ, depth, mut budget)? }
+        let value = if f.repeated { "[$raw]" } else { raw.clone() }
+        append_value(mut out, "$name:$value")?
+        if out.len > 16_384 { fail .Limit }
+    }
+    "{$out}"
+}
+
+pub fn Schema.example(s: Schema, method: u64, side: Side, bare: bool) -> str {
+    if method >= s.methods.len() { return "" }
+    let m = s.methods[method]
+    let remaining = 128u64
+    let body = s.sample_object(m.index(side), 0, mut remaining) ?? "{}"
+    if !bare && m.streaming(side) { "[$body]" } else { move body }
+}
