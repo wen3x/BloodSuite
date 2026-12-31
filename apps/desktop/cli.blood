@@ -46,7 +46,7 @@ fn cli() -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.S
     if command == "--check-graphql" { return .Some(graphql_cli()) }
     if command == "--version" { return .Some(print_status("BloodSuite $VERSION\n")) }
     if command == "--help" || command == "-h" {
-        return .Some(print_status("BloodSuite $VERSION\n  bloodsuite [--demo | FILE.har | API.yaml | API.json]\n  bloodsuite --check-har FILE.har [FILTER]\n  bloodsuite --check-api FILE.yaml [FILTER]\n  bloodsuite --check-contract API.yaml FILE.har\n  bloodsuite --check-graphql DOCUMENT.graphql [SCHEMA.graphql]\n  bloodsuite --version\n"))
+        return .Some(print_status("BloodSuite $VERSION\n  bloodsuite [--demo | FILE.har | API.yaml | API.json | FILE.graphql]\n  bloodsuite --check-har FILE.har [FILTER]\n  bloodsuite --check-api FILE.yaml [FILTER]\n  bloodsuite --check-contract API.yaml FILE.har\n  bloodsuite --check-graphql DOCUMENT.graphql [SCHEMA.graphql]\n  bloodsuite --version\n"))
     }
     if command != "--check-har" && command != "--check-api" { return .None }
     let .Some(path) = std.sys.Env.arg(1) else {

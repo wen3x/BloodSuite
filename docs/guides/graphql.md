@@ -2,6 +2,23 @@
 
 BloodSuite reads an executable GraphQL document and an optional separate schema in the GraphQL schema definition language (SDL). It works on local files. It never queries an endpoint, requests introspection or follows imports.
 
+## Prepare a request in the desktop
+
+1. Start `./bloodsuite examples/notes.graphql` from the extracted archive. Use **Ctrl+O** to open `examples/notes-schema.graphql` too. Either order works. BloodSuite recognises executable documents and SDL by their contents in `.graphql`, `.gql` and `.graphqls` files.
+2. Press **Ctrl+8** to return to GraphQL. Choose **CreateNote**. The editor offers `{"input":{"title":"Example"}}` based on the required input fields. Optional fields and variables with defaults are omitted.
+3. Edit the JSON directly, use **Paste** for a formatted JSON object or press **Ctrl+E** to edit individual values. Try `{"input":{"title":false}}` and press **Ctrl+Enter**. The diagnostic points to `Variables/input/title`. Reset the draft to restore the example.
+4. **Copy source** copies the selected operation with its referenced fragments. **Copy request** (**Ctrl+Shift+C**) checks both the selection and variables before copying a JSON object with `query`, `variables` and, for named operations, `operationName`. A known mismatch leaves the clipboard unchanged. Partial checks still allow copying.
+
+![The FindNote operation, its shared fragment, variables and local schema](../images/graphql.png)
+
+Use **Ctrl+F** to filter by name or operation kind. The arrow keys, Home, End and page keys navigate the results. Each edited operation keeps a separate draft. The editor holds up to 32 changed operations and up to 64 KiB of variables per operation. Loading a schema refreshes untouched examples and keeps your edits. Opening a different operation document prompts before replacing edited drafts. The HAR and OpenAPI workspaces stay open.
+
+## Start with a captured request
+
+Select a GraphQL record in History and press **Ctrl+Shift+G**, or use **From History** in GraphQL. The selected request must contain a single JSON envelope or a raw `application/graphql` document. Plain text and Base64-encoded HAR bodies up to 512 KiB after decoding are supported. Multiple operations in the envelope require a matching `operationName`. Batch arrays and persisted queries missing the actual document are unsupported.
+
+Only the selected operation, its reachable fragments and the variables are transferred. Reset restores the captured variables. Request headers, the URL and GraphQL extensions are omitted. Source comments, literals and variables can contain private text. Inspect them before copying. The combined query and fragments in **Copy request** are limited to 256 KiB. No request is sent and no subscription is opened.
+
 ## Check a document from the terminal
 
 Run the following command in an extracted development archive.

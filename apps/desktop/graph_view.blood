@@ -1,0 +1,231 @@
+namespace desktop
+
+priv fn graph_keys(mut v: ui.View<Msg>, size: u64) {
+    let ctrl = ui.Mods { cmd: true }
+    let plain = ui.Mods {}
+    v.key(.Char { ch: 102 }, ctrl, .Graph(.Find))
+    v.key(.Enter, ctrl, .Graph(.Check))
+    v.key(.Escape, plain, .LeaveField)
+    v.key(.Char { ch: 99 }, ui.Mods { cmd: true, shift: true }, .Graph(.Copy))
+    v.key(.Up, plain, .Graph(.Travel { direction: .Up, size }))
+    v.key(.Down, plain, .Graph(.Travel { direction: .Down, size }))
+    v.key(.Home, plain, .Graph(.Travel { direction: .First, size }))
+    v.key(.End, plain, .Graph(.Travel { direction: .Last, size }))
+    v.key(.PageUp, plain, .Graph(.Travel { direction: .PageUp, size }))
+    v.key(.PageDown, plain, .Graph(.Travel { direction: .PageDown, size }))
+}
+
+priv fn method_ink(k: gql.Method, p: Palette) -> ui.Color {
+    match k {
+        .Query => p.blue
+        .Mutation => p.amber
+        .Subscription => p.green
+    }
+}
+
+priv fn graph_list(mut v: ui.View<Msg>, p: Palette, a: gql.Session, d: gql.Document, width: f32, size: u64) {
+    let first = a.cursor / size * size
+    let count = a.ids.len()
+    let last = if first + size < count { first + size } else { count }
+    v.col("list", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
+        v.row("search", ui.Box { pad: ui.Insets.all(12.0) }) { mut v =>
+            field(mut v, "filter", "Find operation   Ctrl F", a.query, p, |move text| { Msg.Graph(.Filter(move text)) })
+            v.on_key(.Enter, ui.Mods {}, .LeaveField)
+        }
+        rule(mut v, "head", p)
+        v.col("rows", ui.Box { h: .Fill }) { mut v =>
+            for pos in first..last {
+                let id = a.ids[pos]
+                let op = d.operations[id]
+                let active = pos == a.cursor
+                let style = v.style(ui.Style {
+                    bg: .Some(if active { p.tint } else { p.base })
+                    hover_bg: .Some(if active { p.tint } else { p.raised })
+                })
+                v.row_ix(pos, ui.Box { h: .Fixed(56.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0), style }) { mut v =>
+                    v.col("detail", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                        label(mut v, "name", cell_text(op.title(), width - 58.0), p.text, 14.0, ui.FACE_SEMIBOLD)
+                        label(mut v, "kind", op.kind.label(), method_ink(op.kind, p), 12.0, ui.FACE_MONO)
+                    }
+                    if a.modified(id) { label(mut v, "edited", "•", p.amber, 16.0, ui.FACE_SEMIBOLD) }
+                }
+                v.on_click(.Graph(.Select(pos)))
+            }
+            if count == 0 {
+                v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    label(mut v, "text", "No matching operations", p.dim, 13.0, ui.FACE_MEDIUM)
+                }
+            }
+        }
+        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+            if ev.kind is .Wheel { dy, .. } && dy != 0.0 {
+                let direction = if dy > 0.0 { Travel.Down } else { Travel.Up }
+                .Send(.Graph(.Travel { direction, size }))
+            } else { .Pass }
+        }
+        rule(mut v, "foot", p)
+        v.row("pages", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            let from = if count == 0 { 0u64 } else { first + 1 }
+            label(mut v, "range", "$from–$last of $count", p.dim, 12.0, ui.FACE_MONO)
+            v.space()
+            if first > 0 { button(mut v, "prev", "‹", p, .Normal, .Graph(.Travel { direction: .PageUp, size })) }
+            if last < count { button(mut v, "next", "›", p, .Normal, .Graph(.Travel { direction: .PageDown, size })) }
+        }
+    }
+}
+
+priv fn graph_header(mut v: ui.View<Msg>, p: Palette, s: State, width: f32) {
+    let a = s.graph
+    v.row("toolbar", ui.Box { align: .Center, h: .Fixed(58.0), pad: ui.Insets.xy(18.0, 0.0), gap: 12.0 }) { mut v =>
+        label(mut v, "title", "GraphQL", p.text, 19.0, ui.FACE_SEMIBOLD)
+        if a.name != "" { label(mut v, "file", cell_text(a.name, width - 680.0), p.dim, 13.0, ui.FACE_MONO) }
+        v.space()
+        if a.changed() != 0 && width > 980.0 { label(mut v, "edits", "${a.changed()} edited", p.amber, 12.0, ui.FACE_MEDIUM) }
+        label(mut v, "status", "Offline", p.green, 13.0, ui.FACE_MEDIUM)
+        if s.archive.selected is .Some(id) {
+            let text = if s.confirm_graph == .Some(id) { "Replace edits?" } else { "From History" }
+            button(mut v, "record", text, p, .Normal, .Graph(.FromHistory))
+        }
+        button(mut v, "open", "Open file", p, .Normal, .Go(.Open))
+        if a.document is .Some(_) || a.schema_name != "" {
+            button(mut v, "close", if s.confirm_close { "Discard edits" } else { "Close" }, p, if s.confirm_close { .Primary } else { .Muted }, .Graph(.Close))
+        }
+    }
+}
+
+priv fn graph_types(n: u64) -> str {
+    if n == 1 { "1 type" } else { "$n types" }
+}
+
+priv fn graph_status(a: gql.Session, p: Palette) -> (str, ui.Color) {
+    if a.problem != "" { return (a.problem.clone(), p.accent) }
+    if !a.operation.ok() { return (a.operation.problem.clone(), p.accent) }
+    if a.result is .Some(check) {
+        if !check.ok() { return (check.problem.clone(), p.accent) }
+        if a.schema_name == "" { return ("Partial check   /   Open an SDL schema to check the selected fields.", p.amber) }
+        if check.partial || a.operation.partial { return ("Partial check   /   Some types require server-specific rules.", p.amber) }
+        let fields = if a.operation.checked == 1 { "1 field" } else { "${a.operation.checked} fields" }
+        let values = if check.checked == 1 { "1 value" } else { "${check.checked} values" }
+        return ("Supported checks passed   /   $fields   /   $values", p.green)
+    }
+    if a.schema_name == "" { return ("Open an SDL schema to check field names and types.", p.dim) }
+    ("Selection checked   /   Press Ctrl Enter to check variables.", p.dim)
+}
+
+priv fn graph_inputs(mut v: ui.View<Msg>, p: Palette, a: gql.Session, op: gql.Operation, width: f32) {
+    v.col("types", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(44.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            label(mut v, "title", if a.preview == "" { "Variable types" } else { "Checked variables" }, p.text, 13.0, ui.FACE_SEMIBOLD)
+        }
+        rule(mut v, "border", p)
+        v.scroll("body", ui.Box { h: .Fill, pad: ui.Insets.all(14.0), gap: 14.0 }) { mut v =>
+            if a.preview != "" {
+                v.text_box("json", history.clip(a.preview, 32_768), .Fill, .Hug, v.style(type_style(p.text, 13.0, ui.FACE_MONO)))
+            } else {
+                if op.variables.len() == 0 { label(mut v, "empty", "No variables declared", p.dim, 12.0, ui.FACE_REGULAR) }
+                for i in 0..op.variables.len() {
+                    let input = op.variables[i]
+                    v.col_ix(i, ui.Box { gap: 4.0 }) { mut v =>
+                        let name = cell_text(input.name, width - 48.0)
+                        label(mut v, "name", "$$$name", p.text, 13.0, ui.FACE_MONO)
+                        let hint = if input.required() { "Required" } else if input.default_value != "" { "Default" } else { "Optional" }
+                        v.row("detail", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                            label(mut v, "type", cell_text(input.type_ref, width - 112.0), p.blue, 12.0, ui.FACE_MONO)
+                            v.space()
+                            label(mut v, "hint", hint, if input.required() { p.amber } else { p.dim }, 12.0, ui.FACE_MEDIUM)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn graph_editor(mut v: ui.View<Msg>, p: Palette, a: gql.Session, op: gql.Operation, width: f32) {
+    let compact = v.height() < 660.0
+    v.col("work", ui.Box { w: .Fill, h: .Fill, style: surface(mut v, p.surface) }) { mut v =>
+        v.row("schema", ui.Box { h: .Fixed(46.0), gap: 10.0, pad: ui.Insets.xy(16.0, 0.0), align: .Center }) { mut v =>
+            label(mut v, "title", "Schema", p.dim, 13.0, ui.FACE_MEDIUM)
+            if a.schema_name != "" {
+                label(mut v, "file", cell_text(a.schema_name, width - 350.0), p.text, 13.0, ui.FACE_MONO)
+                label(mut v, "count", graph_types(a.schema.type_count()), p.dim, 12.0, ui.FACE_MEDIUM)
+                v.space()
+                button(mut v, "detach", "Detach", p, .Muted, .Graph(.Detach))
+            } else {
+                label(mut v, "empty", "No schema attached", p.dim, 13.0, ui.FACE_REGULAR)
+                v.space()
+                button(mut v, "attach", "Open schema", p, .Normal, .Go(.Open))
+            }
+        }
+        rule(mut v, "schemaLine", p)
+        v.row("view", ui.Box { h: .Fill, style: surface(mut v, p.base) }) { mut v =>
+            let right = std.f32.clamp(width * 0.35, 202.0, 400.0)
+            v.col("operation", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.row("top", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                    label(mut v, "title", cell_text(op.title(), width - right - 185.0), p.text, 14.0, ui.FACE_SEMIBOLD)
+                    if a.source.len > 32_768 { label(mut v, "clip", "Preview", p.amber, 12.0, ui.FACE_MEDIUM) }
+                    v.space()
+                    button(mut v, "source", "Copy source", p, .Normal, .Graph(.CopySource))
+                }
+                rule(mut v, "border", p)
+                v.scroll("code", ui.Box { h: .Fill, pad: ui.Insets.all(14.0) }) { mut v =>
+                    v.text_box("query", history.clip(a.source, 32_768), .Fill, .Hug, v.style(type_style(p.text, 13.0, ui.FACE_MONO)))
+                }
+            }
+            v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fill, style: surface(mut v, p.line) })
+            graph_inputs(mut v, p, a, op, right)
+        }
+        rule(mut v, "editorLine", p)
+        let gap = if compact { 7.0 } else { 12.0 }
+        v.col("edit", ui.Box { pad: ui.Insets.xy(16.0, gap), gap }) { mut v =>
+            v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                label(mut v, "title", "Variables", p.text, 14.0, ui.FACE_SEMIBOLD)
+                label(mut v, "type", "JSON", p.dim, 12.0, ui.FACE_MONO)
+                v.space()
+                value_link(mut v, p)
+                button(mut v, "paste", "Paste", p, .Normal, .Graph(.Paste))
+                button(mut v, "reset", "Reset", p, .Muted, .Graph(.Reset))
+            }
+            field(mut v, "data", "JSON object", a.variables, p, |move text| { Msg.Graph(.Edit(move text)) })
+            v.on_key(.Enter, ui.Mods { cmd: true }, .Graph(.Check))
+            let (status, ink) = graph_status(a, p)
+            v.text_box("message", cell_text(status, width - 34.0), .Fill, .Hug, v.style(type_style(ink, 13.0, ui.FACE_MEDIUM)))
+            v.row("run", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                label(mut v, "size", "${a.variables.len} B", p.dim, 12.0, ui.FACE_MONO)
+                v.space()
+                button(mut v, "copy", if width < 735.0 { "Copy request" } else { "Copy request   Ctrl Shift C" }, p, .Normal, .Graph(.Copy))
+                button(mut v, "check", "Check   Ctrl Enter", p, .Primary, .Graph(.Check))
+            }
+        }
+    }
+}
+
+fn graph_view(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let a = s.graph
+    let width = v.width()
+    let list = std.f32.clamp(width * 0.23, 218.0, 340.0)
+    let size = std.f32.clamp(std.f32.floor((v.height() - 255.0) / 56.0), 1.0, 60.0).to_u64()
+    v.key(.Char { ch: 103 }, ui.Mods { cmd: true, shift: true }, .Graph(.FromHistory))
+    if a.document is .Some(_) { graph_keys(mut v, size) }
+    v.col("graph", ui.Box { h: .Fill }) { mut v =>
+        graph_header(mut v, p, s, width)
+        rule(mut v, "line", p)
+        if a.document is .Some(d) && a.selected is .Some(id) {
+            v.row("content", ui.Box { h: .Fill }) { mut v =>
+                graph_list(mut v, p, a, d, list, size)
+                v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fill, style: surface(mut v, p.line) })
+                graph_editor(mut v, p, a, d.operations[id], width - list - 1.0)
+            }
+        } else {
+            v.col("empty", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 16.0 }) { mut v =>
+                label(mut v, "title", "Open a GraphQL operation", p.text, 26.0, ui.FACE_SEMIBOLD)
+                if a.schema_name != "" {
+                    label(mut v, "schema", "${cell_text(a.schema_name, 430.0)}   /   ${graph_types(a.schema.type_count())}", p.green, 14.0, ui.FACE_MONO)
+                }
+                label(mut v, "info", "Choose a query document or import a recorded request from History with Ctrl Shift G.", p.dim, 14.0, ui.FACE_REGULAR)
+                label(mut v, "limits", ".graphql    .gql    .graphqls   /   2 MiB each", p.dim, 13.0, ui.FACE_MONO)
+                button(mut v, "open", "Open file   Ctrl O", p, .Primary, .Go(.Open))
+            }
+        }
+    }
+}

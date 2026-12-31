@@ -101,6 +101,9 @@ fn State.value_source(s: State) -> Option<(u64, str, u64)> {
         let limit = if s.browser.endpoint is .Some(_) { proxy.MAX_BODY } else { store.MAX_BODY }
         return .Some((s.browser.ticket, s.browser.edit.body.clone(), limit))
     }
+    if s.page == .Graph && s.graph.selected is .Some(id) {
+        return .Some((id, s.graph.variables.clone(), gql.MAX_PAYLOAD))
+    }
     if s.page == .Api && s.contract.selected is .Some(id) && s.contract.blueprint is .Some(_) {
         return .Some((id, s.contract.draft.body.clone(), openapi.MAX_EXAMPLE))
     }
@@ -136,6 +139,9 @@ fn State.apply_values(mut s: State) {
     if updated == body { return }
     match s.page {
         .Intercept => { s.browser.edit.body = move updated; s.browser.problem = "" }
+        .Graph => {
+            if !s.graph.edit(move updated) { s.notice = "The variables could not be changed"; return }
+        }
         .Api => {
             s.contract.set_body(move updated)
             if s.contract.draft.body == body { s.notice = "The API draft could not be changed"; return }

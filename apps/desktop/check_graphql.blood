@@ -16,7 +16,7 @@ fn graph_text(path: str) -> Result<str, str> needs { std.sys.Fs } {
     .Ok(move text)
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 struct GraphReport {
     operations: u64
     fragments: u64
@@ -66,7 +66,7 @@ fn check_graphql(path: str, schema_path: str) -> Result<GraphReport, str> needs 
         else if checked.partial { report.partial += 1 }
         else { report.passed += 1 }
     }
-    .Ok(move report)
+    .Ok(report)
 }
 
 fn graphql_cli() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {

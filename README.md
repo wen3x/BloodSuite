@@ -58,6 +58,8 @@ Open `build/bloodsuite examples/notes.yaml` or choose a local OpenAPI document w
 
 ## Check GraphQL operations
 
+Open `examples/notes.graphql` and `examples/notes-schema.graphql` with **Ctrl+O**. Press **Ctrl+8** to check variables, edit fields and copy the selected operation as JSON. **Ctrl+Shift+G** imports a request from History.
+
 Run `./bloodsuite --check-graphql examples/notes.graphql examples/notes-schema.graphql` in the extracted build to check two queries, a mutation and a subscription against [the supplied SDL schema](docs/guides/graphql.md). The report contains counts only. No server is involved.
 
 ## Check recorded traffic

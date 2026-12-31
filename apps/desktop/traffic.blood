@@ -18,10 +18,11 @@ fn State.save_exchange(mut s: State, move exchange: wire.Exchange, move original
     if s.archive.name == "" && !s.showing_lab { s.show_lab(true) }
     if s.showing_lab {
         let reading = s.review is .Some(_)
-        if reading && s.archive.rows.len() >= LAB_HISTORY_LIMIT {
+        if s.archive.rows.len() >= LAB_HISTORY_LIMIT {
             // Eviction renumbers the local log and invalidates confirmations.
             s.confirm_copy = .None
-            if s.archive.selected == .Some(0) {
+            s.confirm_graph = .None
+            if reading && s.archive.selected == .Some(0) {
                 s.review = .None
                 s.notice = "The selected exchange left the local log"
             }

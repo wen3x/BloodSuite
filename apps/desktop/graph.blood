@@ -1,0 +1,132 @@
+namespace desktop
+
+enum GraphAction {
+    Select(u64)
+    Filter(str)
+    Find
+    Travel { direction: Travel, size: u64 }
+    Edit(str)
+    Reset
+    Check
+    Paste
+    Copy
+    CopySource
+    FromHistory
+    Close
+    Detach
+}
+
+fn read_graph(path: str, checkpoint: |u64| -> bool) -> Result<Loaded, str> needs { std.sys.Fs } {
+    if !checkpoint(0) { return .Err("Import cancelled") }
+    let text = match graph_text(path) {
+        .Err(reason) => return .Err(move reason)
+        .Ok(source) => move source
+    }
+    let name = std.path.file_name(path) ?? "GraphQL"
+    let schema = match try gql.is_schema(text) {
+        .Ok(flag) => flag
+        .Err(reason) => return .Err(reason.message())
+    }
+    if !checkpoint(0) { return .Err("Import cancelled") }
+    if schema {
+        let parsed = try gql.parse_schema(text)
+        if !checkpoint(0) { return .Err("Import cancelled") }
+        return match move parsed {
+            .Ok(s) => .Ok(Loaded.GraphTypes(move name, move s))
+            .Err(reason) => .Err(reason.message())
+        }
+    }
+    let parsed = try gql.parse(text)
+    if !checkpoint(0) { return .Err("Import cancelled") }
+    match move parsed {
+        .Ok(d) => .Ok(Loaded.GraphOps(move name, move d))
+        .Err(reason) => .Err(reason.message())
+    }
+}
+
+fn State.install_graph(mut s: State, move name: str, move doc: gql.Document) {
+    s.graph.open(move name, move doc)
+    s.go(.Graph)
+    s.path = ""
+}
+
+fn State.import_graph(mut s: State, move name: str, move doc: gql.Document) {
+    if s.graph.changed() > 0 {
+        // Ask only for an operation document. Loading SDL never drops drafts.
+        s.go(.Open)
+        s.replace_input = s.path.clone()
+        s.pending_graph = .Some((move name, move doc))
+        s.error = "Replace this GraphQL document and discard its edited variables?"
+        return
+    }
+    s.install_graph(move name, move doc)
+}
+
+fn State.graph_record(mut s: State) {
+    let .Some(id) = s.archive.selected else { s.notice = "Select a GraphQL request in History"; return }
+    if id >= s.archive.rows.len() { return }
+    let incoming = try gql.recorded(s.archive.rows[id].record.request.body)
+    match move incoming {
+        .Err(reason) => s.notice = reason.message()
+        .Ok(record) => {
+            if s.graph.changed() > 0 && s.confirm_graph != .Some(id) {
+                s.confirm_graph = .Some(id)
+                s.notice = "Repeat to replace GraphQL edits"
+                return
+            }
+            s.graph.adopt("History #${id + 1}", move record)
+            s.go(.Graph)
+            s.notice = "Copied the operation and its variables"
+        }
+    }
+}
+
+fn State.graph_action(mut s: State, move action: GraphAction, host: u64, mut cmds: ui.Cmds<Msg>) needs { ui.WindowHost } {
+    match move action {
+        .Select(pos) => s.graph.select(pos)
+        .Filter(text) => s.graph.filter(move text)
+        .Find => cmds.focus(ui.key("workspace").child("graph").child("content").child("list").child("search").child("filter"))
+        .Travel { direction, size } => {
+            let count = s.graph.ids.len()
+            let at = s.graph.cursor
+            if count > 0 {
+                let pos = match direction {
+                    .First => 0u64
+                    .Last => count - 1
+                    .Up => at.saturating_sub(1)
+                    .Down => at + 1
+                    .PageUp => at.saturating_sub(size)
+                    .PageDown => at.saturating_add(size)
+                }
+                s.graph.select(if pos < count { pos } else { count - 1 })
+            }
+        }
+        .Edit(text) => { let _ = s.graph.edit(move text) }
+        .Reset => s.graph.reset()
+        .Check => s.graph.check()
+        .Copy => {
+            let payload = s.graph.payload()
+            if payload is .Some(text) { s.notice = copy_status(host, text) }
+            else { s.notice = "Resolve the error before copying the request" }
+        }
+        .CopySource => s.notice = copy_status(host, s.graph.source)
+        .Paste => {
+            if ui.engine.host_clipboard_read(host) is .Some(raw) {
+                if wire.compact_json(raw) is .Some(text) && text.starts_with("{") {
+                    let _ = s.graph.edit(move text)
+                } else { s.notice = "Paste a JSON variables object up to 64 KiB" }
+            } else { s.notice = "Clipboard unavailable" }
+        }
+        .FromHistory => s.graph_record()
+        .Detach => s.graph.attach("", gql.Schema.empty())
+        .Close => {
+            if s.graph.changed() != 0 && !s.confirm_close {
+                s.confirm_close = true
+                s.notice = "Close again to discard edited variables"
+            } else {
+                s.graph = gql.Session.empty()
+                s.confirm_close = false
+            }
+        }
+    }
+}

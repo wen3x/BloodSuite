@@ -1,0 +1,84 @@
+namespace desktop
+
+priv fn saved_graph() -> State fails { gql.Error } {
+    let s = State { page: .Graph }
+    s.graph.open("Notes", gql.parse("query A($$id: ID!) { note(id: $$id) } query B { health }")?)
+    s.graph.attach("Schema", gql.parse_schema("type Query { note(id: ID!): String health: Boolean }")?)
+    move s
+}
+
+test "GraphQL documents and schema imports work in either order without touching other workspaces" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("ops.GQL", "query Read($$id: ID!) { note(id:$$id) }")?
+        std.sys.write_text("types.graphqls", "type Query { note(id:ID!): String }")?
+        std.sys.write_text("bad.graphql", "query {")?
+        std.sys.write_text("api.yaml", "openapi: 3.1.0\npaths: { /example: { get: {} } }")?
+        let s = State { path: "api.yaml" }
+        s.open()
+        s.archive = example_archive()
+        let count = s.archive.rows.len()
+        s.path = "types.graphqls"
+        s.open()
+        assert s.page == .Graph && s.graph.schema_name == "types.graphqls" && s.graph.document is .None
+        s.path = "ops.GQL"
+        s.open()
+        assert s.graph.name == "ops.GQL" && s.graph.selected == .Some(0)
+        assert s.graph.edit(r#"{"id":"local"}"#)
+        s.path = "types.graphqls"
+        s.open()
+        assert s.page == .Graph && s.graph.changed() == 1 && s.graph.variables.contains("local")
+        s.path = "bad.graphql"
+        s.open()
+        assert s.page == .Open && s.error != "" && s.graph.variables.contains("local")
+        assert s.contract.spec is .Some(_) && s.archive.rows.len() == count
+        let calls = 0u64
+        let cancelled = load_document("ops.GQL", |_| { calls += 1; calls < 3 })
+        assert cancelled is .Err(_) && calls == 3
+    }
+}
+
+test "staged replacement requires confirmation and can be abandoned without losing the edited GraphQL variables" {
+    provide { std.sys.MemFs } {
+        let s = saved_graph()?
+        assert s.graph.edit(r#"{"id":7}"#)
+        std.sys.write_text("new.graphql", "query New { health }")?
+        s.path = "new.graphql"
+        s.open()
+        assert s.pending_graph is .Some(_) && s.replace_input == "new.graphql" && s.graph.name == "Notes"
+        s.go(.Graph)
+        assert s.pending_graph is .None && s.graph.changed() == 1
+        s.path = "new.graphql"
+        s.open()
+        s.accept_path()
+        assert s.pending_graph is .None && s.graph.name == "new.graphql" && s.graph.changed() == 0
+        assert s.graph.schema_name == "Schema" && s.graph.source == "query New { health }"
+    }
+}
+
+test "Fields and History update only the selected GraphQL variables and use confirmations" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed } {
+        let s = saved_graph()?
+        s.open_values()
+        assert s.values is .Some(_)
+        let cmds = ui.Cmds.new<Msg>()
+        s.value_action(.Set("123"), mut cmds)
+        s.apply_values()
+        assert s.graph.variables == r#"{"id":123}"# && s.graph.result is .None
+        s.graph_action(.Check, 0, mut cmds)
+        assert s.graph.result is .Some(c) && c.ok()
+        let record = wire.Exchange {
+            request: wire.Request {
+                method: "POST", url: "https://example.test/graphql?private"
+                body: wire.Body { content: .Some(r#"{"query":"{health}","extensions":{"trace":"private"}}"#) }
+            }
+            response: wire.Response { status: 200 }
+        }
+        s.archive = Archive.from_log("test", [move record])
+        s.go(.History)
+        let next = update(mut s, .Graph(.FromHistory), move cmds, 0)
+        assert s.page == .History && s.confirm_graph == .Some(0) && s.graph.changed() == 1
+        let _ = update(mut s, .Graph(.FromHistory), move next, 0)
+        assert s.page == .Graph && s.graph.source == "{health}" && s.graph.variables == "{}"
+        assert !s.archive.reveal && s.graph.payload() is .Some(payload) && !payload.contains("private")
+    }
+}

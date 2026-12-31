@@ -16,10 +16,11 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         }
         return
     }
-    if s.page is .Intercept | .Api | .Repeater {
+    if s.page is .Intercept | .Api | .Repeater | .Graph {
         v.key(.Char { ch: 101 }, ctrl, .Value(.Open))
     }
-    let narrow = v.width() < 1060.0
+    let narrow = v.width() < 1150.0
+    v.key(.Char { ch: 56 }, ctrl, .Go(.Graph))
     v.key(.Char { ch: 55 }, ctrl, .Go(.Api))
     v.key(.Char { ch: 54 }, ctrl, .Go(.Streams))
     v.key(.Char { ch: 53 }, ctrl, .Go(.Repeater))
@@ -36,7 +37,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.col("workspace", ui.Box { h: .Fill, style: surface(mut v, p.base) }) { mut v =>
         v.row("top", ui.Box { h: .Fixed(56.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(18.0, 0.0), style: surface(mut v, p.surface) }) { mut v =>
             logo(mut v, p)
-            if v.width() >= 930.0 {
+            if v.width() >= 1000.0 {
                 label(mut v, "name", "BloodSuite", p.text, 17.0, ui.FACE_BOLD)
                 v.spacer("gap", .Fixed(12.0), .Hug)
                 v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fixed(21.0), style: surface(mut v, p.line) })
@@ -50,6 +51,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             tab(mut v, s, p, .Repeater, "Repeater")
             tab(mut v, s, p, .Streams, "Streams")
             tab(mut v, s, p, .Api, "API")
+            tab(mut v, s, p, .Graph, if narrow { "GQL" } else { "GraphQL" })
             tab(mut v, s, p, .Decoder, "Decoder")
             v.space()
             button(mut v, "commands", if narrow { "Ctrl K" } else { "Commands   Ctrl K" }, p, .Normal, .Go(.Commands))
@@ -57,6 +59,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         }
         rule(mut v, "topRule", p)
         match s.page {
+            .Graph => graph_view(s, mut v, p)
             .Api => api_view(s, mut v, p)
             .Repeater => repeat_view(s, mut v, p)
             .Streams => feed_view(s, mut v, p)
@@ -73,7 +76,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 else if live && s.browser.endpoint is .Some(_) { "Local Proxy running" }
                 else if live { "Browser lab running" } else { "Local session" }
             label(mut v, "local", local, if live { p.green } else { p.dim }, 12.0, ui.FACE_MEDIUM)
-            if s.page != .Api && s.archive.name != "" { label(mut v, "archive", " /   ${history.clip(s.archive.name, 32)}", p.dim, 12.0, ui.FACE_REGULAR) }
+            if s.page != .Api && s.page != .Graph && s.archive.name != "" { label(mut v, "archive", " /   ${history.clip(s.archive.name, 32)}", p.dim, 12.0, ui.FACE_REGULAR) }
             v.space()
             if s.notice != "" { label(mut v, "notice", s.notice, p.green, 12.0, ui.FACE_MEDIUM) }
             label(mut v, "version", "BloodSuite   $VERSION", p.dim, 11.0, ui.FACE_MONO)
@@ -104,7 +107,7 @@ priv fn landing(s: State, mut v: ui.View<Msg>, p: Palette) {
                 label(mut v, "help", "Inspect a local archive, open an API or run the browser lab.", p.dim, 15.0, ui.FACE_REGULAR)
                 v.row("start", ui.Box { gap: 10.0, pad: ui.Insets { top: 6.0, bottom: 14.0 } }) { mut v =>
                     button(mut v, "lab", "Proxy", p, .Primary, .Go(.Intercept))
-                    button(mut v, "open", "Open HAR or API", p, .Normal, .Go(.Open))
+                    button(mut v, "open", "Open HAR, OpenAPI or GraphQL", p, .Normal, .Go(.Open))
                     if s.archive.name == "" {
                         button(mut v, "demo", "Explore example", p, .Normal, .Example)
                     } else {
@@ -119,7 +122,7 @@ priv fn landing(s: State, mut v: ui.View<Msg>, p: Palette) {
                 }
             } else {
                 v.row("heading", ui.Box { align: .Center }) { mut v =>
-                    let title = match s.page { .Open => "Open HAR or API", .Settings => "Settings", _ => "Commands" }
+                    let title = match s.page { .Open => "Open HAR, OpenAPI or GraphQL", .Settings => "Settings", _ => "Commands" }
                     label(mut v, "title", title, p.text, 25.0, ui.FACE_SEMIBOLD)
                     v.space()
                     button(mut v, "back", "Back   Esc", p, .Muted, .Back)
@@ -133,12 +136,13 @@ priv fn landing(s: State, mut v: ui.View<Msg>, p: Palette) {
                     label(mut v, "privacy", "Temporary sessions are held in memory. Imports never send requests.", p.dim, 13.0, ui.FACE_REGULAR)
                 } else {
                     v.col("actions", ui.Box {}) { mut v =>
-                        command(mut v, p, "Open HAR or API", "Ctrl O", .Go(.Open))
+                        command(mut v, p, "Open HAR, OpenAPI or GraphQL", "Ctrl O", .Go(.Open))
                         command(mut v, p, "Local Proxy and browser lab", "Ctrl 4", .Go(.Intercept))
                         command(mut v, p, "View HTTP history", "Ctrl 2", .Go(.History))
                         command(mut v, p, "Repeater", "Ctrl 5", .Go(.Repeater))
                         command(mut v, p, "WebSocket and SSE", "Ctrl 6", .Go(.Streams))
-                        command(mut v, p, "API workspace", "Ctrl 7", .Go(.Api))
+                        command(mut v, p, "OpenAPI workspace", "Ctrl 7", .Go(.Api))
+                        command(mut v, p, "GraphQL workspace", "Ctrl 8", .Go(.Graph))
                         command(mut v, p, "Open decoder", "Ctrl 3", .Go(.Decoder))
                         command(mut v, p, "Change appearance", "", .Theme)
                         command(mut v, p, "Toggle fullscreen", "F11", .Fullscreen)

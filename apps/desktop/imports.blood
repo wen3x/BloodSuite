@@ -7,9 +7,15 @@ struct ImportJob {
     path: str
 }
 
-enum Loaded { Log(Archive), Contract(api.Session) }
+enum Loaded {
+    Log(Archive)
+    Contract(api.Session)
+    GraphOps(str, gql.Document)
+    GraphTypes(str, gql.Schema)
+}
 
 fn load_document(path: str, checkpoint: |u64| -> bool) -> Result<Loaded, str> needs { std.sys.Fs } {
+    if graph_path(path) { return read_graph(path, checkpoint) }
     if !api_path(path) {
         let archive = load_monitored(path, checkpoint)
         return match move archive {

@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Exercise the GraphQL editor and History transfer on an isolated X11 display."""
+import json
+from pathlib import Path
+import tempfile
+import time
+
+from x11_support import APP, ROOT, application, isolate, require, run
+
+
+def exercise(window, examples, archive):
+    def open_path(path):
+        window.key('ctrl+o')
+        window.type_text(str(path))
+        window.key('Return')
+        time.sleep(0.9)
+
+    def copy_request():
+        window.key('ctrl+shift+c')
+        text = run('xclip', '-selection', 'clipboard', '-o', timeout=3)
+        return json.loads(text)
+
+    open_path(examples / 'notes-schema.graphql')
+    window.key('ctrl+Return')
+    request = copy_request()
+    require(request['operationName'], 'FindNote')
+    require(request['variables'], {'id': '42'})
+    require(request['query'].count('fragment NoteTitle'), 1)
+    if 'mutation' in request['query'] or 'subscription' in request['query']:
+        raise AssertionError('The selected operation included unrelated definitions')
+
+    window.resize(820, 560)
+    window.key('ctrl+f')
+    window.type_text('mutation')
+    window.key('Escape')
+    require(copy_request()['operationName'], 'CreateNote')
+    window.key('ctrl+e')
+    window.click(452, 145)
+    window.key('ctrl+a')
+    window.type_text('"Ready to review"')
+    window.key('ctrl+Return')
+    request = copy_request()
+    require(request['variables'], {'input': {'title': 'Ready to review'}})
+    print('Checked SDL attachment, query isolation, search and a nested variable edit')
+
+    # An invalid type must not overwrite the previous clipboard result.
+    window.click(401, 441)
+    window.key('ctrl+a')
+    window.type_text('{"input":{"title":false}}')
+    window.key('Escape')
+    window.key('ctrl+Return')
+    require(copy_request(), request)
+    window.click(772, 405)
+    require(copy_request()['variables'], {'input': {'title': 'Example'}})
+
+    # Replace an operation only after confirming the change, leaving the HAR open.
+    window.click(401, 441)
+    window.key('ctrl+a')
+    window.type_text('{"input":{"title":"Before import"}}')
+    window.key('Escape')
+    current = copy_request()
+    require(current['variables']['input']['title'], 'Before import')
+    open_path(archive)
+    window.key('ctrl+shift+g')
+    window.key('ctrl+8')
+    require(copy_request(), current)
+    window.key('ctrl+2')
+    window.key('ctrl+shift+g')
+    window.key('ctrl+shift+g')
+    result = copy_request()
+    require(result['operationName'], 'Captured')
+    require(result['variables'], {'id': 90071992547409931234})
+    require(set(result), {'query', 'operationName', 'variables'})
+    if 'private' in json.dumps(result):
+        raise AssertionError('Unrelated metadata or operation was copied')
+    window.key('ctrl+2')
+    window.key('ctrl+8')
+    require(copy_request(), result)
+    print('Checked invalid input, reset, replacement confirmation and the exact captured ID')
+
+
+if __name__ == '__main__':
+    isolate(__file__)
+    examples = ROOT / 'examples' if APP.parent == ROOT / 'build' else APP.parent / 'examples'
+    with tempfile.TemporaryDirectory(prefix='bloodsuite-graphql-editor-') as name:
+        archive = Path(name) / 'local.har'
+        payload = {
+            'operationName': 'Captured',
+            'query': 'query Other { private } query Captured($id: ID!) { note(id: $id) { title } }',
+            'variables': {'id': 90071992547409931234},
+            'extensions': {'trace': 'private'}
+        }
+        request = {
+            'url': 'https://example.test/graphql?private',
+            'method': 'POST',
+            'headers': [{'name': 'Cookie', 'value': 'private'}],
+            'postData': {'mimeType': 'application/json', 'text': json.dumps(payload)}
+        }
+        archive.write_text(json.dumps({'log': {'entries': [{'request': request, 'response': {'status': 200}}]}}))
+        with application(examples / 'notes.graphql') as app:
+            exercise(app, examples, archive)

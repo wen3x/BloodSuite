@@ -6,6 +6,7 @@ Extract the complete archive. In the extracted directory run
   ./bloodsuite --demo
   ./bloodsuite path/to/archive.har
   ./bloodsuite examples/notes.yaml
+  ./bloodsuite examples/notes.graphql
   ./bloodsuite --check-api examples/notes.yaml
   ./bloodsuite --check-graphql examples/notes.graphql examples/notes-schema.graphql
   ./bloodsuite --check-contract examples/notes.yaml path/to/notes.har
@@ -35,6 +36,11 @@ YAML or JSON, select an operation and press Ctrl+Enter. Ctrl+Page Down
 changes the example response. Use Ctrl+Shift+R on a matching History row
 to import its method, path and text body. Reveal query fields in History
 first if you want to include them.
+
+Ctrl+8 opens the GraphQL editor. Open examples/notes.graphql and then
+examples/notes-schema.graphql with Ctrl+O. Ctrl+Enter checks the operation
+and its variables. Ctrl+Shift+C copies its JSON request. In History use
+Ctrl+Shift+G to import a recorded operation. This workspace is offline.
 
 With an OpenAPI file open, press Ctrl+J in History to check one exchange.
 Use arrow keys to browse results. Ctrl+Shift+C copies the row number and
