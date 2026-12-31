@@ -15,29 +15,16 @@ pub fn clip(text: view str, limit: u64) -> str {
     "${text[..cut]}…"
 }
 
-priv fn hexadecimal(bytes: [u8]) -> str {
-    let count = if bytes.len > 4096 { 4096u64 } else { bytes.len }
-    let out = ""
-    let i = 0u64
-    while i < count {
-        if i > 0 { out.push(if i % 16 == 0 { "\n" } else { " " }) }
-        std.enc.push_hex(mut out, bytes[i..i+1], 1)
-        i += 1
-    }
-    if count < bytes.len { out.push("\n…") }
-    move out
-}
-
 fn render_body(body: wire.Body, mode: ViewMode) -> str {
     let .Some(text) = body.content else { return "[Body not recorded]" }
     if body.encoding == "base64" {
         if text.len > 1_048_576 { return "[Encoded body exceeds the preview limit]" }
         let .Ok(bytes) = try std.enc.base64_decode_vec(text, .Standard) else { return "[Invalid Base64]" }
-        if mode == .Hex { return hexadecimal(bytes) }
+        if mode == .Hex { return wire.hex_preview(bytes) }
         let .Ok(decoded) = try std.text.from_utf8_slice(bytes) else { return "[Binary data · open Hex]" }
         return pretty(decoded)
     }
-    if mode == .Hex { return hexadecimal(text) }
+    if mode == .Hex { return wire.hex_preview(text) }
     pretty(text)
 }
 

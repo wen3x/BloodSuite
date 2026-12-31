@@ -1,0 +1,23 @@
+/// Share a bounded hexadecimal preview between HTTP and RPC inspectors.
+namespace wire
+
+pub fn hex_preview(bytes: [u8]) -> str {
+    let count = if bytes.len > 4096 { 4096u64 } else { bytes.len }
+    let out = ""
+    let i = 0u64
+    while i < count {
+        if i > 0 { out.push(if i % 16 == 0 { "\n" } else { " " }) }
+        std.enc.push_hex(mut out, bytes[i..i+1], 1)
+        i += 1
+    }
+    if count < bytes.len { out.push("\n…") }
+    move out
+}
+
+test "hex previews show groups of sixteen and indicate exactly when the display was clipped" {
+    assert hex_preview("") == ""
+    assert hex_preview("abcdefghijklmnopq") == "61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f 70\n71"
+    let bytes = std.text.repeat("A", 4096)
+    assert !hex_preview(bytes).contains("…")
+    assert hex_preview("${bytes}B").ends_with("41\n…")
+}

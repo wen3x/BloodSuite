@@ -70,15 +70,13 @@ priv fn Session.receive(mut a: Session, method: u64, side: Side, body: wire.Body
     let key = draft_key(method, side, bare)
     if a.slot(key) is .Some(i) {
         if !replace && a.drafts[i].json != result.text { return .Changed }
-    } else if a.changed() >= MAX_DRAFTS && result.text != s.example(method, side, bare) {
+    } else if a.changed() >= MAX_DRAFTS {
         return .Full
     }
-    let value = preview(bytes.view_of(), result.text, result.count, true)
     a.filter("")
     a.choose(side, bare)
     a.select(method)
-    if !a.edit(move result.text) { return .Full }
-    a.preview = .Some(move value)
+    if !a.remember(move result.text, move bytes, result.count) { return .Full }
     .Ready
 }
 

@@ -7,6 +7,7 @@ pub const MAX_DRAFTS: u64 = 32
 priv struct Draft {
     key: u64
     json: str
+    original: Option<(Vec<u8>, u64)> = .None
 }
 
 pub struct Preview {
@@ -66,10 +67,13 @@ fn Session.refresh(mut a: Session) {
     let .Some(s) = a.schema else { return }
     let .Some(id) = a.selected else { return }
     a.initial = s.example(id, a.side, a.bare)
-    a.json = match a.slot(a.key()) {
-        .Some(ix) => a.drafts[ix].json.clone()
-        .None => a.initial.clone()
-    }
+    if a.slot(a.key()) is .Some(ix) {
+        let saved = a.drafts[ix]
+        a.json = saved.json.clone()
+        if saved.original is .Some((data, count)) {
+            a.preview = .Some(preview(data.view_of(), saved.json, count, true))
+        }
+    } else { a.json = a.initial.clone() }
 }
 
 pub fn Session.select(mut a: Session, pos: u64) {
@@ -108,7 +112,10 @@ pub fn Session.edit(mut a: Session, move text: str) -> bool {
     if a.slot(key) is .Some(i) {
         if text == a.initial {
             if (try a.drafts.remove(i)) is .Err(_) { return false }
-        } else { a.drafts[i].json = text.clone() }
+        } else {
+            a.drafts[i].json = text.clone()
+            a.drafts[i].original = .None
+        }
     } else if text != a.initial {
         if a.changed() >= MAX_DRAFTS { a.problem = "Reset an edited draft before adding another."; return false }
         a.drafts.push(Draft { key, json: text.clone() })
@@ -132,7 +139,7 @@ fn issue(path: str, reason: Error) -> str {
 fn preview(data: [u8], raw: str, count: u64, original: bool) -> Preview {
     let pretty = std.json.format_pretty(raw) ?? raw.clone()
     Preview {
-        base64: std.enc.base64_str(data, .Standard), hex: std.enc.hex_str(data)
+        base64: std.enc.base64_str(data, .Standard), hex: wire.hex_preview(data)
         pretty: move pretty, size: data.len, count, original
     }
 }
@@ -146,8 +153,27 @@ pub fn Session.convert(mut a: Session) {
     let bytes = result.bytes.view_of()
     let back = if a.bare { s.decode_message(id, a.side, bytes) } else { s.decode_frames(id, a.side, bytes) }
     if back.error is .Some(reason) { a.problem = issue(back.path, reason); return }
+    // Explicit encoding deliberately switches to canonical field order.
+    if a.slot(a.key()) is .Some(i) && a.drafts[i].original is .Some(_) {
+        if a.json == a.initial { let _ = try a.drafts.remove(i) }
+        else { a.drafts[i].original = .None }
+    }
     a.preview = .Some(preview(bytes, back.text, result.count, false))
     a.problem = ""
+}
+
+// Even sample-equivalent JSON may come from a different field order or
+// packing. Keep the actual bytes within the same bounded draft budget.
+fn Session.remember(mut a: Session, move text: str, move bytes: Vec<u8>, count: u64) -> bool {
+    let key = a.key()
+    let record = Draft { key, json: text.clone(), original: .Some((bytes.clone(), count)) }
+    if a.slot(key) is .Some(i) { a.drafts[i] = move record }
+    else if a.changed() < MAX_DRAFTS { a.drafts.push(move record) }
+    else { a.problem = "Reset an edited draft before adding another."; return false }
+    a.preview = .Some(preview(bytes.view_of(), text, count, true))
+    a.json = move text
+    a.problem = ""
+    true
 }
 
 pub fn Session.paste_bytes(mut a: Session, text: str) -> bool {
@@ -160,8 +186,5 @@ pub fn Session.paste_bytes(mut a: Session, text: str) -> bool {
     let result = if a.bare { s.decode_message(id, a.side, bytes.view_of()) }
         else { s.decode_frames(id, a.side, bytes.view_of()) }
     if result.error is .Some(reason) { a.problem = issue(result.path, reason); return false }
-    let value = preview(bytes.view_of(), result.text, result.count, true)
-    if !a.edit(move result.text) { return false }
-    a.preview = .Some(move value)
-    true
+    a.remember(move result.text, move bytes, result.count)
 }
