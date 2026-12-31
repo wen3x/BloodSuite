@@ -1,0 +1,142 @@
+/// Both packed and ordinary occurrences contribute to one repeated JSON
+/// array. Emit quoted 64-bit integers to keep their exact decimal value.
+namespace rpc
+
+fn json_f32(n: f32) -> str {
+    if n.is_nan() { return "\"NaN\"" }
+    if n == std.f32.INFINITY { return "\"Infinity\"" }
+    if n == std.f32.NEG_INFINITY { return "\"-Infinity\"" }
+    std.json.encode(n)
+}
+
+fn json_f64(n: f64) -> str {
+    if n.is_nan() { return "\"NaN\"" }
+    if n == std.f64.INFINITY { return "\"Infinity\"" }
+    if n == std.f64.NEG_INFINITY { return "\"-Infinity\"" }
+    std.json.encode(n)
+}
+
+fn Schema.enum_text(s: Schema, id: u64, number: i32, mut work: Work) -> str fails { Error } {
+    let values = s.enums[id].values
+    work.spend(values.len())?
+    for entry in values { if entry.number == number { return std.json.encode(entry.name) } }
+    // Unknown numeric enum values are legal in proto3.
+    std.json.encode(number)
+}
+
+fn read_scalar(r: proto.Reader, data: [u8], f: proto.Field, t: proto.gen.Scalar) -> str fails { proto.Error } {
+    match t {
+        .Int32 => { let n = r.int32(data, f)?; std.json.encode(n) }
+        .Int64 => { let n = r.int64(data, f)?; std.json.encode("$n") }
+        .Uint32 => { let n = r.uint32(data, f)?; std.json.encode(n) }
+        .Uint64 => { let n = r.uint64(data, f)?; std.json.encode("$n") }
+        .Sint32 => { let n = r.sint32(data, f)?; std.json.encode(n) }
+        .Sint64 => { let n = r.sint64(data, f)?; std.json.encode("$n") }
+        .Fixed32 => { let n = r.fixed32(data, f)?; std.json.encode(n) }
+        .Fixed64 => { let n = r.fixed64(data, f)?; std.json.encode("$n") }
+        .Sfixed32 => { let n = r.sfixed32(data, f)?; std.json.encode(n) }
+        .Sfixed64 => { let n = r.sfixed64(data, f)?; std.json.encode("$n") }
+        .Float => { let n = r.float(data, f)?; json_f32(n) }
+        .Double => { let n = r.double(data, f)?; json_f64(n) }
+        .Bool => { let n = r.bool(data, f)?; std.json.encode(n) }
+        .String => std.json.encode(r.string(data, f)?)
+        .Bytes => std.json.encode(std.enc.base64_str(r.bytes_view(data, f)?, .Standard))
+    }
+}
+
+fn append_value(mut out: str, text: str) fails { Error } {
+    if out.len + text.len + 1 > MAX_MESSAGE { fail .Limit }
+    if out != "" { out.push(",") }
+    out.push(text)
+}
+
+fn Schema.packed_values(s: Schema, typ: Type, r: proto.Reader, data: [u8], f: proto.Field,
+    mut out: str, mut work: Work) fails { proto.Error, Error } {
+    match typ {
+        .Scalar(.Int32) => {
+            let values: Vec<i32> = []
+            r.read_repeated_int32(data, f, mut values)?
+            work.count(values.len())?
+            for n in values { append_value(mut out, std.json.encode(n))? }
+        }
+        .Scalar(.Int64) => {
+            let values: Vec<i64> = []
+            r.read_repeated_int64(data, f, mut values)?
+            work.count(values.len())?
+            for n in values { append_value(mut out, std.json.encode("$n"))? }
+        }
+        .Scalar(.Uint32) => {
+            let values: Vec<u32> = []
+            r.read_repeated_uint32(data, f, mut values)?
+            work.count(values.len())?
+            for n in values { append_value(mut out, std.json.encode(n))? }
+        }
+        .Scalar(.Uint64) => {
+            let values: Vec<u64> = []
+            r.read_repeated_uint64(data, f, mut values)?
+            work.count(values.len())?
+            for n in values { append_value(mut out, std.json.encode("$n"))? }
+        }
+        .Scalar(.Sint32) => {
+            let values: Vec<i32> = []
+            r.read_repeated_sint32(data, f, mut values)?
+            work.count(values.len())?
+            for n in values { append_value(mut out, std.json.encode(n))? }
+        }
+        .Scalar(.Sint64) => {
+            let values: Vec<i64> = []
+            r.read_repeated_sint64(data, f, mut values)?
+            work.count(values.len())?
+            for n in values { append_value(mut out, std.json.encode("$n"))? }
+        }
+        .Scalar(.Fixed32) => {
+            let values: Vec<u32> = []
+            r.read_repeated_fixed32(data, f, mut values)?
+            work.count(values.len())?
+            for n in values { append_value(mut out, std.json.encode(n))? }
+        }
+        .Scalar(.Fixed64) => {
+            let values: Vec<u64> = []
+            r.read_repeated_fixed64(data, f, mut values)?
+            work.count(values.len())?
+            for n in values { append_value(mut out, std.json.encode("$n"))? }
+        }
+        .Scalar(.Sfixed32) => {
+            let values: Vec<i32> = []
+            r.read_repeated_sfixed32(data, f, mut values)?
+            work.count(values.len())?
+            for n in values { append_value(mut out, std.json.encode(n))? }
+        }
+        .Scalar(.Sfixed64) => {
+            let values: Vec<i64> = []
+            r.read_repeated_sfixed64(data, f, mut values)?
+            work.count(values.len())?
+            for n in values { append_value(mut out, std.json.encode("$n"))? }
+        }
+        .Scalar(.Float) => {
+            let values: Vec<f32> = []
+            r.read_repeated_float(data, f, mut values)?
+            work.count(values.len())?
+            for n in values { append_value(mut out, json_f32(n))? }
+        }
+        .Scalar(.Double) => {
+            let values: Vec<f64> = []
+            r.read_repeated_double(data, f, mut values)?
+            work.count(values.len())?
+            for n in values { append_value(mut out, json_f64(n))? }
+        }
+        .Scalar(.Bool) => {
+            let values: Vec<bool> = []
+            r.read_repeated_bool(data, f, mut values)?
+            work.count(values.len())?
+            for n in values { append_value(mut out, std.json.encode(n))? }
+        }
+        .Enum(id) => {
+            let values: Vec<i32> = []
+            r.read_repeated_enum_i32(data, f, mut values)?
+            work.count(values.len())?
+            for n in values { append_value(mut out, s.enum_text(id, n, mut work)?)? }
+        }
+        _ => fail Error.Wire
+    }
+}

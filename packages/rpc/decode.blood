@@ -1,0 +1,125 @@
+/// Strict inspection mode. Unknown fields, duplicate singular values and
+/// ambiguous oneofs are surfaced rather than silently discarded on export.
+namespace rpc
+
+pub struct Decoded {
+    text: str = ""
+    error: Option<Error> = .None
+    path: str = ""
+}
+
+pub fn Decoded.ok(result: Decoded) -> bool { result.error is .None }
+
+priv struct Slot {
+    text: str = ""
+    keys: std.Set<str> = std.Set.new<str>()
+}
+
+priv fn Schema.read_one(s: Schema, t: Type, r: proto.Reader, data: [u8], f: proto.Field,
+    mut work: Work) -> str fails { proto.Error, Error } {
+    work.count(1)?
+    match t {
+        .Scalar(kind) => read_scalar(r, data, f, kind)?
+        .Enum(id) => s.enum_text(id, r.enum_i32(data, f)?, mut work)?
+        .Message(id) => {
+            let child = r.child(data, f)?
+            s.read_object(id, mut child, data, mut work)?
+        }
+    }
+}
+
+priv fn Schema.zero(s: Schema, typ: Type, mut work: Work) -> str fails { Error } {
+    match typ {
+        .Message(_) => "{}"
+        .Enum(id) => s.enum_text(id, 0, mut work)?
+        .Scalar(.Bool) => "false"
+        .Scalar(.String) | .Scalar(.Bytes) => "\"\""
+        .Scalar(.Int64) | .Scalar(.Uint64) | .Scalar(.Sint64) | .Scalar(.Sfixed64) | .Scalar(.Fixed64) => "\"0\""
+        _ => "0"
+    }
+}
+
+priv fn Schema.read_entry(s: Schema, key: proto.gen.Scalar, typ: Type, r: proto.Reader,
+    data: [u8], f: proto.Field, mut slot: Slot, mut work: Work) fails { proto.Error, Error } {
+    let entry = r.child(data, f)?
+    let name = ""
+    let value = ""
+    work.count(1)?
+    while entry.next(data)? is .Some(part) {
+        if part.number() == 1 && name == "" {
+            name = read_scalar(entry, data, part, key)?
+        } else if part.number() == 2 && value == "" {
+            value = s.read_one(typ, entry, data, part, mut work)?
+        } else { fail Error.Map }
+    }
+    if name == "" { name = s.zero(.Scalar(key), mut work)? }
+    if value == "" { value = s.zero(typ, mut work)? }
+    if !name.starts_with("\"") { name = std.json.encode(name) }
+    if !slot.keys.insert_str_view(name) { fail Error.Map }
+    append_value(mut slot.text, "$name:$value")?
+}
+
+priv fn Schema.read_object(s: Schema, id: u64, mut r: proto.Reader, data: [u8], mut work: Work)
+    -> str fails { proto.Error, Error } {
+    let m = s.messages[id]
+    work.spend(m.fields.len() + 1)?
+    let base = work.path.clone()
+    let values: Vec<Slot> = []
+    for _ in 0..m.fields.len() { values.push(Slot {}) }
+    let groups = std.Set.new<str>()
+    while r.next(data)? is .Some(f) {
+        let .Some(ix) = m.by_number(f.number()) else {
+            work.path = step(base, "#${f.number()}")
+            fail Error.Field
+        }
+        let field = m.fields[ix]
+        work.path = step(base, field.name)
+        if field.key is .Some(kind) {
+            s.read_entry(kind, field.typ, r, data, f, mut values[ix], mut work)?
+        } else if field.repeated && f.wire() == .LengthDelimited && packable(field.typ) {
+            s.packed_values(field.typ, r, data, f, mut values[ix].text, mut work)?
+        } else {
+            if !field.repeated && values[ix].text != "" { fail Error.Duplicate }
+            if field.group != "" && !groups.insert_str_view(field.group) { fail Error.Oneof }
+            let part = s.read_one(field.typ, r, data, f, mut work)?
+            append_value(mut values[ix].text, part)?
+        }
+    }
+    let out = ""
+    for i in 0..values.len() {
+        let raw = values[i].text
+        if raw == "" { continue }
+        let field = m.fields[i]
+        let name = std.json.encode(field.json_name)
+        let content = if field.key is .Some(_) { "{$raw}" }
+            else if field.repeated { "[$raw]" } else { raw.clone() }
+        append_value(mut out, "$name:$content")?
+    }
+    if out.len + 2 > MAX_MESSAGE { fail Error.Limit }
+    "{$out}"
+}
+
+priv fn Schema.read_wire(s: Schema, id: u64, data: [u8], mut work: Work) -> str fails { Error } {
+    let opts = proto.Options {
+        max_message_bytes: MAX_MESSAGE, max_depth: MAX_DEPTH, max_fields: MAX_FIELDS, max_unknown_bytes: 0
+    }
+    try {
+        let r = proto.Reader.new(data, opts)?
+        s.read_object(id, mut r, data, mut work)?
+    } catch {
+        proto.Error { .. } => fail .Wire
+        _ => ?
+    }
+}
+
+pub fn Schema.decode_message(s: Schema, method: u64, side: Side, data: [u8]) -> Decoded {
+    if method >= s.methods.len() { return Decoded { error: .Some(.Method) } }
+    if data.len > MAX_MESSAGE { return Decoded { error: .Some(.Limit) } }
+    let id = s.methods[method].index(side)
+    let work = Work { path: s.messages[id].name.clone() }
+    let result = try s.read_wire(id, data, mut work)
+    match move result {
+        .Ok(text) => Decoded { text: move text }
+        .Err(reason) => Decoded { error: .Some(reason), path: move work.path }
+    }
+}

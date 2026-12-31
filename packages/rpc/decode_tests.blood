@@ -1,0 +1,79 @@
+namespace rpc
+
+priv fn read_hex(s: Schema, raw: str) -> Decoded {
+    let .Ok(data) = try std.enc.hex_decode_vec(raw) else { return Decoded { error: .Some(.Syntax) } }
+    s.decode_message(0, .Response, data.view_of())
+}
+
+priv fn round_trip(s: Schema, text: str) -> str {
+    let encoded = s.encode_message(0, .Request, text)
+    if encoded.error is .Some(reason) { return reason.message() }
+    let decoded = s.decode_message(0, .Request, encoded.bytes.view_of())
+    if decoded.error is .Some(reason) { return reason.message() }
+    move decoded.text
+}
+
+test "read protoc bytes, combining packed and ordinary enum numbers and escaped text" {
+    let s = notes()?
+    let record = read_hex(s, "08ffffffffffffffffff011201411800220201022a060a01781201793200")
+    assert record.ok() && record.text ==
+        r#"{"id":"18446744073709551615","title":"A","pinned":false,"labels":["WORK","HOME"],"metadata":{"x":"y"},"displayName":""}"#
+    assert read_hex(s, "2001220202012009").text == r#"{"labels":["WORK","HOME","WORK",9]}"#
+    assert read_hex(s, "42031201744a0200ff").text == r#"{"children":[{"title":"t"}],"picture":"AP8="}"#
+    assert read_hex(s, "2a00").text == r#"{"metadata":{"":""}}"#
+    assert read_hex(s, "1204225c090a").text == r#"{"title":"\"\\\t\n"}"#
+    assert read_hex(s, "").text == "{}"
+    assert read_hex(s, "5005").text == r#"{"vote_count":5}"#
+}
+
+test "strict decoding refuses to discard unknown, ambiguous, malformed or excessive data" {
+    let s = notes()?
+    let unknown = read_hex(s, "1201415801")
+    assert unknown.error == .Some(.Field) && unknown.path == "notes.v1.Note/#11"
+    assert unknown.text == ""
+    assert read_hex(s, "08010802").error == .Some(.Duplicate)
+    assert read_hex(s, "3201383802").error == .Some(.Oneof)
+    assert read_hex(s, "2a002a00").error == .Some(.Map)
+    assert read_hex(s, "1201ff").error == .Some(.Wire)
+    assert read_hex(s, "22028080").error == .Some(.Wire)
+    assert read_hex(s, "0a0101").error == .Some(.Wire)
+    assert read_hex(s, "12f801").error == .Some(.Wire)
+    assert read_hex(s, "00").error == .Some(.Wire)
+    let too_many = std.text.repeat("2001", MAX_FIELDS + 1)
+    assert !read_hex(s, too_many).ok()
+    let huge: [u8] = std.text.repeat("0", MAX_MESSAGE + 1)
+    assert s.decode_message(0, .Request, huge).error == .Some(.Limit)
+}
+
+test "round-trip all scalar encodings with negative numbers, binary values and Unicode" {
+    let s = scalar_schema()?
+    let json = r#"{"a":1.5,"b":-2.25,"c":-2147483648,"d":"-9223372036854775808","e":4294967295,"f":"18446744073709551615","g":-77,"h":"-123","i":42,"j":"9007199254740993","k":-4,"l":"-56","m":true,"n":"Заметка","o":"AP8="}"#
+    assert round_trip(s, json) == json
+    let special = r#"{"a":"-Infinity","b":"NaN"}"#
+    assert round_trip(s, special) == special
+}
+
+test "read every packed numeric type and maps with non-string keys" {
+    let s = parse(r#"syntax = "proto3";
+        message Numbers {
+            repeated int32 f1 = 1;
+            repeated int64 f2 = 2;
+            repeated uint32 f3 = 3;
+            repeated uint64 f4 = 4;
+            repeated sint32 f5 = 5;
+            repeated sint64 f6 = 6;
+            repeated fixed32 f7 = 7;
+            repeated fixed64 f8 = 8;
+            repeated sfixed32 f9 = 9;
+            repeated sfixed64 f10 = 10;
+            repeated float f11 = 11;
+            repeated double f12 = 12;
+            repeated bool f13 = 13;
+            map<int32,string> words = 14;
+            map<bool,uint64> flags = 15;
+        }
+        service Echo { rpc Test(Numbers) returns (Numbers); }"#)?
+    assert s.encode_message(0, .Request, r#"{"f1":[1.25,-2.5]}"#).error == .Some(.Value)
+    let json = r#"{"f1":[-2,0,1],"f2":["-2","0","1"],"f3":[0,1],"f4":["0","1"],"f5":[-5,0],"f6":["-5","0"],"f7":[0,42],"f8":["0","42"],"f9":[0,-4],"f10":["0","-4"],"f11":[1.25,-2.5],"f12":[1.25,-2.5],"f13":[false,true],"words":{"-1":"x"},"flags":{"true":"42"}}"#
+    assert round_trip(s, json) == json
+}
