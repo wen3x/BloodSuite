@@ -1,0 +1,66 @@
+namespace rpc
+
+fn notes() -> Schema fails { Error } {
+    parse(r#"syntax = "proto3";
+        package notes.v1;
+        service Notes {
+            rpc Find (Lookup) returns (Note);
+            rpc Save (Note) returns (Note);
+            rpc Watch (Lookup) returns (stream Note);
+            rpc Import (stream Note) returns (Lookup);
+            rpc Sync (stream Note) returns (stream Note);
+        }
+        message Lookup { uint64 id = 1; bool include_labels = 2; }
+        enum Label { UNSPECIFIED = 0; WORK = 1; HOME = 2; }
+        message Note {
+            uint64 id = 1;
+            string title = 2;
+            optional bool pinned = 3;
+            repeated Label labels = 4;
+            map<string, string> metadata = 5;
+            oneof author {
+                string display_name = 6;
+                uint64 user_id = 7;
+            }
+            repeated Note children = 8;
+            bytes picture = 9;
+            int32 votes = 10 [json_name = "vote_count"];
+        }"#)?
+}
+
+test "index a self-contained proto3 service and distinguish all streaming shapes" {
+    let s = notes()?
+    assert s.messages.len() == 2 && s.enum_count() == 1 && s.methods.len() == 5 && s.services == 1
+    let m = s.methods[0]
+    assert m.path == "/notes.v1.Notes/Find" && m.label() == "Unary"
+    assert s.messages[m.index(.Request)].name == "notes.v1.Lookup"
+    assert s.messages[m.index(.Response)].name == "notes.v1.Note"
+    assert !m.streaming(.Request) && !m.streaming(.Response)
+    assert !s.methods[2].streaming(.Request) && s.methods[2].streaming(.Response)
+    assert s.methods[3].streaming(.Request) && !s.methods[3].streaming(.Response)
+    assert s.methods[4].streaming(.Request) && s.methods[4].streaming(.Response)
+    assert s.select("LOOKup").len() == 3 && s.select(" watch ")[0] == 2
+}
+
+test "reflect field aliases, presence, map values, packed enums and oneof groups" {
+    let s = notes()?
+    let m = s.messages[s.methods[0].response]
+    assert m.field_id("displayName") == m.field_id("display_name") && m.field_id("displayName") == m.by_number(6)
+    assert m.field_id("vote_count") == m.by_number(10) && m.field_id("votes") == m.by_number(10)
+    assert m.by_number(0) is .None && m.field_id("missing") is .None
+    assert m.fields[2].optional && !m.fields[2].repeated
+    assert m.fields[3].repeated && m.fields[3].packed && s.type_name(m.fields[3].typ) == "notes.v1.Label"
+    assert m.fields[4].key == .Some(.String) && m.fields[4].typ == .Scalar(.String)
+    assert m.fields[5].group == "author" && m.fields[6].group == "author"
+    assert m.fields[7].repeated && !m.fields[7].packed && s.type_name(m.fields[7].typ) == m.name
+}
+
+test "invalid, incomplete and oversized RPC schemas never create partial catalogs" {
+    assert (try parse(r#"syntax="proto3"; message A { uint32 n = 1; }"#)) is .Err(.NoServices)
+    assert (try parse(std.text.repeat(" ", MAX_DOCUMENT + 1))) is .Err(.TooLarge)
+    for input in [
+        "", "syntax = ", r#"syntax="proto3"; import "local.proto"; message A {} service S { rpc R (A) returns (A); }"#,
+        r#"syntax="proto3"; message A{} service S { rpc Find(A) returns (Missing); }"#,
+        r#"syntax="proto3"; message A { int32 x = 1; string y = 1; } service S { rpc R (A) returns (A); }"#
+    ] { assert (try parse(input)) is .Err(_) }
+}

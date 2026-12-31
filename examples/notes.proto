@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package notes.v1;
+
+service Notes {
+  rpc Find (Lookup) returns (Note);
+  rpc Create (NewNote) returns (Note);
+  rpc Watch (Lookup) returns (stream Note);
+  rpc Import (stream NewNote) returns (Count);
+  rpc Sync (stream Note) returns (stream Note);
+}
+
+message Lookup {
+  uint64 id = 1;
+  bool include_labels = 2;
+}
+
+enum Label {
+  LABEL_UNSPECIFIED = 0;
+  WORK = 1;
+  HOME = 2;
+  TRAVEL = 3;
+}
+
+message NewNote {
+  string title = 1;
+  optional bool pinned = 2;
+  repeated Label labels = 3;
+  map<string, string> metadata = 4;
+}
+
+message Note {
+  uint64 id = 1;
+  NewNote content = 2;
+  oneof author {
+    string display_name = 3;
+    uint64 user_id = 4;
+  }
+}
+
+message Count { uint32 total = 1; }

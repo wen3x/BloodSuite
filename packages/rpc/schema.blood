@@ -1,0 +1,244 @@
+/// Read one local proto3 document with Blood's front end. Build indices for
+/// reflection only. Imports are never fetched and no source is generated.
+namespace rpc
+
+pub const MAX_DOCUMENT: u64 = 512 * 1024
+pub const MAX_MESSAGE: u64 = 65_536
+pub const MAX_FIELDS: u64 = 4096
+pub const MAX_DEPTH: u64 = 24
+pub const MAX_METHODS: u64 = 1024
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    TooLarge
+    Schema
+    NoServices
+    Limit
+    Method
+    Syntax
+    Object
+    Value
+    Field
+    Duplicate
+    Oneof
+    Map
+    Wire
+    Frame
+    Compression
+    Multiple
+    Empty
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .TooLarge => "Select a proto3 file up to 512 KiB."
+        .Schema => "Use one valid, self-contained proto3 schema."
+        .NoServices => "No RPC methods in this schema."
+        .Limit => "Protobuf depth, work or size limit exceeded."
+        .Method => "Select a method in this schema."
+        .Syntax => "Enter one valid JSON document."
+        .Object => "Expected a message object."
+        .Value => "Value does not match the declared field type."
+        .Field => "Field missing from the selected schema."
+        .Duplicate => "A field appears more than once."
+        .Oneof => "Only one member of a oneof can be set."
+        .Map => "Invalid or duplicate map entry."
+        .Wire => "Invalid Protobuf data for this message."
+        .Frame => "Invalid or incomplete gRPC frame."
+        .Compression => "Compressed gRPC frames require a negotiated codec."
+        .Multiple => "Expected one message on this side of the method."
+        .Empty => "No message data recorded."
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Side { Request, Response }
+
+@derive(Copy, Eq)
+pub enum Type { Scalar(proto.gen.Scalar), Message(u64), Enum(u64) }
+
+pub struct Field {
+    name: str
+    json_name: str
+    number: u32
+    typ: Type
+    repeated: bool
+    optional: bool
+    packed: bool
+    group: str
+    key: Option<proto.gen.Scalar> = .None
+}
+
+pub struct Message {
+    name: str
+    fields: Vec<Field> = []
+    priv names: std.Map<str, u64> = std.Map.new<str, u64>()
+    priv numbers: std.Map<u32, u64> = std.Map.new<u32, u64>()
+}
+
+pub struct Method {
+    path: str
+    name: str
+    service: str
+    request: u64
+    response: u64
+    client_stream: bool
+    server_stream: bool
+    priv search: str
+}
+
+pub fn Method.index(m: Method, side: Side) -> u64 { if side == .Request { m.request } else { m.response } }
+pub fn Method.streaming(m: Method, side: Side) -> bool { if side == .Request { m.client_stream } else { m.server_stream } }
+pub fn Method.label(m: Method) -> str {
+    if m.client_stream && m.server_stream { "Bidirectional" }
+    else if m.client_stream { "Client stream" }
+    else if m.server_stream { "Server stream" }
+    else { "Unary" }
+}
+
+pub struct Schema {
+    methods: Vec<Method> = []
+    messages: Vec<Message> = []
+    services: u64 = 0
+    priv enums: Vec<proto.gen.Enum> = []
+    priv types: std.Map<str, u64> = std.Map.new<str, u64>()
+    priv options: std.Map<str, u64> = std.Map.new<str, u64>()
+}
+
+pub fn Schema.enum_count(s: Schema) -> u64 { s.enums.len() }
+
+fn Message.field_id(m: Message, key: str) -> Option<u64> { m.names.lookup_str(key) }
+fn Message.by_number(m: Message, tag: u32) -> Option<u64> { m.numbers.lookup(tag) }
+
+priv fn json_name(field: proto.gen.Field) -> str {
+    if field.json_name is .Some(name) { return name.clone() }
+    let bytes: [u8] = field.name
+    let out = ""
+    let upper = false
+    for ch in bytes {
+        if ch == '_' { upper = true; continue }
+        if upper && ch >= 'a' && ch <= 'z' { out.push_byte(ch - 32u8) }
+        else if ch < 128 { out.push_byte(ch) }
+        upper = false
+    }
+    move out
+}
+
+priv fn resolve(t: proto.gen.TypeRef, messages: std.Map<str, u64>, enums: std.Map<str, u64>) -> Type fails { Error } {
+    match t {
+        .Scalar { scalar } => .Scalar(scalar)
+        .Message { name } => {
+            let .Some(id) = messages.lookup_str(name) else { fail .Schema }
+            .Message(id)
+        }
+        .Enum { name } => {
+            let .Some(id) = enums.lookup_str(name) else { fail .Schema }
+            .Enum(id)
+        }
+    }
+}
+
+fn packable(t: Type) -> bool {
+    match t {
+        .Message(_) | .Scalar(.String) | .Scalar(.Bytes) => false
+        _ => true
+    }
+}
+
+priv fn Message.add(mut m: Message, source: proto.gen.Field, group: str, types: std.Map<str, u64>,
+    enums: std.Map<str, u64>) fails { Error } {
+    if m.fields.len() >= 512 || source.name.len > 128 || group.len > 128 { fail .Limit }
+    let json = json_name(source)
+    if json.len == 0 || json.len > 128 || m.names.contains_str(json) || m.names.contains_str(source.name) { fail .Schema }
+    let key: Option<proto.gen.Scalar> = .None
+    let typ = match source.typ {
+        .Plain { typ } => resolve(typ, types, enums)?
+        .Map { key: k, value } => {
+            key = proto.gen.scalar_from_name(k.proto_name())
+            if key is .None { fail .Schema }
+            resolve(value, types, enums)?
+        }
+    }
+    let id = m.fields.len()
+    m.names.insert_str_view(source.name, id)
+    if source.name != json { m.names.insert_str_view(json, id) }
+    m.numbers.insert(source.number, id)
+    let repeated = source.label == .Repeated && key is .None
+    let field = Field {
+        name: source.name.clone(), json_name: move json, number: source.number, typ, repeated
+        optional: source.label == .Optional || group != "", group: group.clone(), key
+        packed: repeated && packable(typ) && (source.packed ?? true)
+    }
+    m.fields.push(move field)
+}
+
+priv fn project(move file: proto.gen.FileModel) -> Schema fails { Error } {
+    if file.imports.len() != 0 { fail .Schema }
+    if file.messages.len() > 2048 || file.enums.len() > 1024 { fail .Limit }
+    let s = Schema { services: file.services.len() }
+    for i in 0..file.messages.len() {
+        let name = file.messages[i].full_name
+        if name.len > 256 { fail .Limit }
+        s.types.insert_str_view(name, i)
+    }
+    for i in 0..file.enums.len() {
+        let e = file.enums[i]
+        if e.full_name.len > 256 || e.values.len() > 2048 { fail .Limit }
+        s.options.insert_str_view(e.full_name, i)
+    }
+    for msg in file.messages {
+        let m = Message { name: msg.full_name.clone() }
+        for item in msg.members {
+            match item {
+                .Field { field } => m.add(field, "", s.types, s.options)?
+                .Oneof { oneof } => {
+                    for field in oneof.fields { m.add(field, oneof.name, s.types, s.options)? }
+                }
+            }
+        }
+        s.messages.push(move m)
+    }
+    for service in file.services {
+        for method in service.methods {
+            if s.methods.len() >= MAX_METHODS || method.name.len > 128 || service.full_name.len > 256 { fail .Limit }
+            let .Some(request) = s.types.lookup_str(method.input) else { fail .Schema }
+            let .Some(response) = s.types.lookup_str(method.output) else { fail .Schema }
+            let path = "/${service.full_name}/${method.name}"
+            let search = std.text.lower("$path ${method.input} ${method.output}")
+            s.methods.push(Method {
+                path: move path, name: method.name.clone(), service: service.full_name.clone()
+                request, response, client_stream: method.client_streaming
+                server_stream: method.server_streaming, search: move search
+            })
+        }
+    }
+    if s.methods.len() == 0 { fail .NoServices }
+    s.enums = move file.enums
+    move s
+}
+
+pub fn parse(source: str) -> Schema fails { Error } {
+    if source.len > MAX_DOCUMENT { fail .TooLarge }
+    let result = proto.gen.build_one("api.proto", source)
+    let .Some(schema) = move result.schema else { fail .Schema }
+    if schema.files.len() != 1 { fail .Schema }
+    let .Ok(file) = try schema.files.remove(0) else { fail .Schema }
+    project(move file)?
+}
+
+pub fn Schema.select(s: Schema, query: str) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    let term = std.text.lower(query.trim())
+    for i in 0..s.methods.len() {
+        if term == "" || s.methods[i].search.contains(term) { ids.push(i) }
+    }
+    move ids
+}
+
+pub fn Schema.type_name(s: Schema, typ: Type) -> str {
+    match typ {
+        .Scalar(t) => t.proto_name()
+        .Message(i) => if i < s.messages.len() { s.messages[i].name.clone() } else { "" }
+        .Enum(i) => if i < s.enums.len() { s.enums[i].full_name.clone() } else { "" }
+    }
+}

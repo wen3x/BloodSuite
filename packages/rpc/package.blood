@@ -1,0 +1,8 @@
+Package {
+    name: "rpc"
+    caps: []
+    deps: [
+        Dep { name: "proto", source: .Blood, caps: [] }
+        Dep { name: "proto.gen", source: .Blood, caps: [] }
+    ]
+}
