@@ -1,0 +1,101 @@
+namespace desktop
+
+@derive(Copy, Eq)
+enum RpcPane { Definition, Decoded, Hex }
+
+enum RpcAction {
+    Select(u64)
+    Filter(str)
+    Find
+    Travel { direction: Travel, size: u64 }
+    Side(rpc.Side)
+    Format(bool)
+    Pane(RpcPane)
+    Edit(str)
+    Paste(bool)
+    Copy(bool)
+    Convert
+    Reset
+    FromHistory(rpc.Side)
+    Close
+}
+
+fn rpc_path(path: str) -> bool { std.text.lower(path).ends_with(".proto") }
+
+fn read_rpc(path: str, checkpoint: |u64| -> bool) -> Result<Loaded, str> needs { std.sys.Fs } {
+    if !checkpoint(0) { return .Err("Import cancelled") }
+    let schema = load_rpc(path)
+    if !checkpoint(0) { return .Err("Import cancelled") }
+    match move schema {
+        .Err(reason) => .Err(move reason)
+        .Ok(s) => {
+            let name = std.path.file_name(path) ?? "Protobuf"
+            .Ok(Loaded.Rpc(rpc.Session.open(move name, move s)))
+        }
+    }
+}
+
+fn State.from_rpc_history(mut s: State, side: rpc.Side) {
+    let .Some(id) = s.archive.selected else { s.notice = "Choose an RPC request in History"; return }
+    if id >= s.archive.rows.len() { return }
+    let prior = s.confirm_rpc
+    s.confirm_rpc = .None
+    let replace = prior is .Some((row, choice)) && row == id && choice == side
+    let status = s.calls.capture(s.archive.rows[id].record, side, replace)
+    if status == .Ready {
+        s.go(.Rpc)
+        s.rpc_pane = .Decoded
+    } else if status == .Changed { s.confirm_rpc = .Some((id, side)) }
+    s.notice = status.message()
+}
+
+priv fn State.paste_rpc(mut s: State, binary: bool, host: u64) needs { ui.WindowHost } {
+    let .Some(text) = ui.engine.host_clipboard_read(host) else { s.notice = "Clipboard unavailable"; return }
+    if binary {
+        if s.calls.paste_bytes(text) { s.rpc_pane = .Decoded }
+    } else if wire.compact_json(text) is .Some(json) {
+        if s.calls.edit(move json) { s.rpc_pane = .Definition }
+    } else { s.notice = "Paste JSON up to 64 KiB" }
+}
+
+priv fn State.copy_rpc(mut s: State, binary: bool, host: u64) needs { ui.WindowHost } {
+    if !binary { s.notice = copy_status(host, s.calls.json); return }
+    if s.calls.preview is .None { s.calls.convert() }
+    let .Some(result) = s.calls.preview else { s.notice = "Correct the message first"; return }
+    s.notice = if result.size == 0 { "The binary payload is empty" } else { copy_status(host, result.base64) }
+}
+
+fn State.rpc_action(mut s: State, move action: RpcAction, host: u64, mut cmds: ui.Cmds<Msg>) needs { ui.WindowHost } {
+    match move action {
+        .Close => {
+            if s.calls.changed() != 0 && !s.confirm_close {
+                s.confirm_close = true
+                s.notice = "Close again to discard RPC drafts"
+            } else {
+                s.calls = rpc.Session.empty()
+                s.confirm_close = false
+            }
+        }
+        .Select(pos) => s.calls.select(pos)
+        .Filter(text) => s.calls.filter(move text)
+        .Find => cmds.focus(ui.key("workspace").child("rpc").child("content").child("list").child("search").child("filter"))
+        .Travel { direction, size } => {
+            let count = s.calls.ids.len()
+            let at = s.calls.cursor
+            if count > 0 { s.calls.select(direction.position(at, size, count)) }
+        }
+        .Side(side) => { let bare = s.calls.bare; s.calls.choose(side, bare) }
+        .Format(bare) => { let side = s.calls.side; s.calls.choose(side, bare) }
+        .Pane(pane) => s.rpc_pane = pane
+        .Edit(text) => { let _ = s.calls.edit(move text) }
+        .Paste(binary) => s.paste_rpc(binary, host)
+        .Copy(binary) => s.copy_rpc(binary, host)
+        .Convert => {
+            s.calls.convert()
+            if s.calls.preview is .Some(_) { s.rpc_pane = .Decoded }
+        }
+        .Reset => s.calls.reset()
+        .FromHistory(side) => s.from_rpc_history(side)
+    }
+    if s.calls.preview is .None { s.rpc_pane = .Definition }
+}

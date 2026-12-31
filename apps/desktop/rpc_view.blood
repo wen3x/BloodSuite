@@ -1,0 +1,145 @@
+namespace desktop
+
+priv fn rpc_header(mut v: ui.View<Msg>, p: Palette, s: State, width: f32) {
+    let a = s.calls
+    v.row("toolbar", ui.Box { align: .Center, h: .Fixed(58.0), pad: ui.Insets.xy(18.0, 0.0), gap: 12.0 }) { mut v =>
+        label(mut v, "title", "RPC", p.text, 19.0, ui.FACE_SEMIBOLD)
+        if a.name != "" { label(mut v, "file", cell_text(a.name, width - 660.0), p.dim, 13.0, ui.FACE_MONO) }
+        v.space()
+        if a.changed() != 0 && width > 980.0 { label(mut v, "edits", "${a.changed()} edited", p.amber, 12.0, ui.FACE_MEDIUM) }
+        label(mut v, "status", "Offline", p.green, 13.0, ui.FACE_MEDIUM)
+        if a.schema is .Some(_) && s.archive.selected is .Some(id) {
+            let req = if s.confirm_rpc is .Some((row, .Request)) && row == id { "Replace request?" } else { "History request" }
+            let res = if s.confirm_rpc is .Some((row, .Response)) && row == id { "Replace response?" } else { "History response" }
+            button(mut v, "request", req, p, .Normal, .Rpc(.FromHistory(.Request)))
+            button(mut v, "response", res, p, .Normal, .Rpc(.FromHistory(.Response)))
+        }
+        button(mut v, "open", "Open .proto", p, .Normal, .Go(.Open))
+        if a.schema is .Some(_) {
+            button(mut v, "close", if s.confirm_close { "Discard edits" } else { "Close" }, p, if s.confirm_close { .Primary } else { .Muted }, .Rpc(.Close))
+        }
+    }
+}
+
+priv fn rpc_status(a: rpc.Session, p: Palette, stream: bool) -> (str, ui.Color) {
+    if a.problem != "" { return (a.problem.clone(), p.accent) }
+    if a.preview is .Some(result) {
+        let source = if result.original { "Original bytes" } else { "Encoded" }
+        let count = if result.count == 1 { "1 message" } else { "${result.count} messages" }
+        return ("$source   /   $count   /   ${result.size} B", p.green)
+    }
+    if stream { return ("Use a JSON array, one object per gRPC message.", p.dim) }
+    if a.bare { return ("Single Protobuf message without a gRPC header.", p.dim) }
+    ("Encode one message with a 5-byte gRPC header.", p.dim)
+}
+
+priv fn rpc_definition(mut v: ui.View<Msg>, p: Palette, schema: rpc.Schema, msg: rpc.Message, width: f32) {
+    let count = msg.fields.len()
+    let shown = if count > 256 { 256u64 } else { count }
+    if count == 0 { label(mut v, "empty", "No fields", p.dim, 13.0, ui.FACE_REGULAR) }
+    for i in 0..shown {
+        let f = msg.fields[i]
+        v.row_ix(i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            v.text_box("tag", "${f.number}", .Fixed(42.0), .Hug, v.style(type_style(p.dim, 13.0, ui.FACE_MONO)))
+            let left = (width - 100.0) * 0.54
+            let name = if f.name == f.json_name { f.name.clone() } else { "${f.json_name}  (${f.name})" }
+            v.text_box("key", history.clip(name, 384), .Fixed(left), .Hug, v.style(type_style(p.text, 13.0, ui.FACE_MONO)))
+            v.text_box("type", history.clip(schema.field_type(f), 384), .Fill, .Hug, v.style(type_style(p.blue, 13.0, ui.FACE_MONO)))
+        }
+    }
+    if shown < count { label(mut v, "clip", "Showing $shown of $count fields", p.amber, 13.0, ui.FACE_MEDIUM) }
+}
+
+priv fn rpc_inspector(mut v: ui.View<Msg>, p: Palette, a: rpc.Session, schema: rpc.Schema, method: rpc.Method, pane: RpcPane, width: f32) {
+    let msg = schema.messages[method.index(a.side)]
+    v.col("view", ui.Box { h: .Fill, style: surface(mut v, p.base) }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(44.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            label(mut v, "type", cell_text(msg.name, width - 305.0), p.text, 14.0, ui.FACE_SEMIBOLD)
+            if !a.bare && method.streaming(a.side) { label(mut v, "stream", "Stream", p.green, 12.0, ui.FACE_MEDIUM) }
+            v.space()
+            button(mut v, "schema", "Schema", p, if pane == .Definition { .Active } else { .Muted }, .Rpc(.Pane(.Definition)))
+            if a.preview is .Some(_) {
+                button(mut v, "decoded", "Decoded", p, if pane == .Decoded { .Active } else { .Muted }, .Rpc(.Pane(.Decoded)))
+                button(mut v, "hex", "Hex", p, if pane == .Hex { .Active } else { .Muted }, .Rpc(.Pane(.Hex)))
+            }
+        }
+        rule(mut v, "border", p)
+        if pane != .Definition && a.preview is .Some(result) {
+            v.scroll("result", ui.Box { h: .Fill, pad: ui.Insets.all(14.0) }) { mut v =>
+                let content = if pane == .Hex { result.hex.clone() } else { history.clip(result.pretty, 32_768) }
+                v.text_box("value", content, .Fill, .Hug, v.style(type_style(p.text, 13.0, ui.FACE_MONO)))
+            }
+        } else {
+            v.scroll("fields", ui.Box { h: .Fill, pad: ui.Insets.all(14.0), gap: 14.0 }) { mut v =>
+                rpc_definition(mut v, p, schema, msg, width)
+            }
+        }
+    }
+}
+
+priv fn rpc_editor(mut v: ui.View<Msg>, p: Palette, a: rpc.Session, schema: rpc.Schema, method: rpc.Method, pane: RpcPane, width: f32) {
+    let compact = v.height() < 660.0
+    let stream = !a.bare && method.streaming(a.side)
+    v.col("work", ui.Box { w: .Fill, h: .Fill, style: surface(mut v, p.surface) }) { mut v =>
+        v.row("side", ui.Box { h: .Fixed(46.0), gap: 6.0, pad: ui.Insets.xy(14.0, 0.0), align: .Center }) { mut v =>
+            button(mut v, "request", "Request", p, if a.side == .Request { .Active } else { .Muted }, .Rpc(.Side(.Request)))
+            button(mut v, "response", "Response", p, if a.side == .Response { .Active } else { .Muted }, .Rpc(.Side(.Response)))
+            v.space()
+            label(mut v, "path", cell_text(method.path, width - 395.0), p.dim, 12.0, ui.FACE_MONO)
+            v.space()
+            button(mut v, "framed", "gRPC", p, if a.bare { .Muted } else { .Active }, .Rpc(.Format(false)))
+            button(mut v, "bare", "Protobuf", p, if a.bare { .Active } else { .Muted }, .Rpc(.Format(true)))
+        }
+        rule(mut v, "line", p)
+        rpc_inspector(mut v, p, a, schema, method, pane, width)
+        rule(mut v, "editorLine", p)
+        let gap = if compact { 7.0 } else { 12.0 }
+        v.col("edit", ui.Box { pad: ui.Insets.xy(16.0, gap), gap }) { mut v =>
+            v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                label(mut v, "title", if stream { "JSON array" } else { "JSON" }, p.text, 14.0, ui.FACE_SEMIBOLD)
+                v.space()
+                value_link(mut v, p)
+                button(mut v, "paste", "Paste JSON", p, .Normal, .Rpc(.Paste(false)))
+                button(mut v, "decode", "Paste Base64", p, .Normal, .Rpc(.Paste(true)))
+                button(mut v, "reset", "Reset", p, .Muted, .Rpc(.Reset))
+            }
+            field(mut v, "data", if stream { "JSON array" } else { "JSON object" }, a.json, p, |move text| { Msg.Rpc(.Edit(move text)) })
+            v.on_key(.Enter, ui.Mods { cmd: true }, .Rpc(.Convert))
+            let (status, ink) = rpc_status(a, p, stream)
+            v.text_box("message", cell_text(status, width - 34.0), .Fill, .Hug, v.style(type_style(ink, 13.0, ui.FACE_MEDIUM)))
+            v.row("run", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                label(mut v, "size", "${a.json.len} B", p.dim, 12.0, ui.FACE_MONO)
+                v.space()
+                button(mut v, "json", "Copy JSON", p, .Normal, .Rpc(.Copy(false)))
+                button(mut v, "copy", if width < 735.0 { "Copy Base64" } else { "Copy Base64   Ctrl Shift C" }, p, .Normal, .Rpc(.Copy(true)))
+                button(mut v, "encode", "Encode   Ctrl Enter", p, .Primary, .Rpc(.Convert))
+            }
+        }
+    }
+}
+
+fn rpc_view(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let a = s.calls
+    let width = v.width()
+    let list = std.f32.clamp(width * 0.23, 218.0, 340.0)
+    let size = std.f32.clamp(std.f32.floor((v.height() - 255.0) / 56.0), 1.0, 60.0).to_u64()
+    v.key(.Char { ch: 112 }, ui.Mods { cmd: true, shift: true }, .Rpc(.FromHistory(.Request)))
+    v.col("rpc", ui.Box { h: .Fill }) { mut v =>
+        rpc_header(mut v, p, s, width)
+        rule(mut v, "line", p)
+        if a.schema is .Some(schema) && a.selected is .Some(id) {
+            v.row("content", ui.Box { h: .Fill }) { mut v =>
+                catalog_list(mut v, p, s, a.ids, a.cursor, a.query, list, size)
+                v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fill, style: surface(mut v, p.line) })
+                rpc_editor(mut v, p, a, schema, schema.methods[id], s.rpc_pane, width - list - 1.0)
+            }
+        } else {
+            v.col("empty", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 16.0 }) { mut v =>
+                label(mut v, "title", "Open a Protobuf service", p.text, 26.0, ui.FACE_SEMIBOLD)
+                label(mut v, "info", "Inspect recorded calls or convert JSON to Protobuf and gRPC messages offline.", p.dim, 14.0, ui.FACE_REGULAR)
+                label(mut v, "limits", "Self-contained proto3    /    .proto    /    512 KiB", p.dim, 13.0, ui.FACE_MONO)
+                button(mut v, "open", "Open file   Ctrl O", p, .Primary, .Go(.Open))
+            }
+        }
+    }
+}

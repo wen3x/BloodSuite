@@ -101,6 +101,9 @@ fn State.value_source(s: State) -> Option<(u64, str, u64)> {
         let limit = if s.browser.endpoint is .Some(_) { proxy.MAX_BODY } else { store.MAX_BODY }
         return .Some((s.browser.ticket, s.browser.edit.body.clone(), limit))
     }
+    if s.page == .Rpc && s.calls.selected is .Some(_) {
+        return .Some((s.calls.key(), s.calls.json.clone(), rpc.MAX_MESSAGE))
+    }
     if s.page == .Graph && s.graph.selected is .Some(id) {
         return .Some((id, s.graph.variables.clone(), gql.MAX_PAYLOAD))
     }
@@ -139,6 +142,10 @@ fn State.apply_values(mut s: State) {
     if updated == body { return }
     match s.page {
         .Intercept => { s.browser.edit.body = move updated; s.browser.problem = "" }
+        .Rpc => {
+            if !s.calls.edit(move updated) { s.notice = "The RPC message could not be changed"; return }
+            s.rpc_pane = .Definition
+        }
         .Graph => {
             if !s.graph.edit(move updated) { s.notice = "The variables could not be changed"; return }
         }

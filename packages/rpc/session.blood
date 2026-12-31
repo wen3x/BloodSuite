@@ -155,7 +155,9 @@ pub fn Session.convert(mut a: Session) {
     if back.error is .Some(reason) { a.problem = issue(back.path, reason); return }
     // Explicit encoding deliberately switches to canonical field order.
     if a.slot(a.key()) is .Some(i) && a.drafts[i].original is .Some(_) {
-        if a.json == a.initial { let _ = try a.drafts.remove(i) }
+        if a.json == a.initial {
+            if (try a.drafts.remove(i)) is .Err(_) { a.problem = "Unable to reset the original bytes."; return }
+        }
         else { a.drafts[i].original = .None }
     }
     a.preview = .Some(preview(bytes, back.text, result.count, false))

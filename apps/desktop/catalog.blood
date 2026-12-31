@@ -1,0 +1,103 @@
+/// Both schema editors page through a filtered list. Resolve names only
+/// for rows that are currently visible and keep drafts in their own session.
+namespace desktop
+
+priv fn catalog_move(rpc_page: bool, direction: Travel, size: u64) -> Msg {
+    if rpc_page { .Rpc(.Travel { direction, size }) } else { .Graph(.Travel { direction, size }) }
+}
+
+priv fn catalog_item(s: State, id: u64, p: Palette) -> (str, str, ui.Color, bool) {
+    if s.page == .Rpc && s.calls.schema is .Some(schema) {
+        let m = schema.methods[id]
+        let color = if m.client_stream { p.amber } else if m.server_stream { p.green } else { p.blue }
+        return (m.name.clone(), m.label(), color, s.calls.modified(id))
+    }
+    let .Some(d) = s.graph.document else { return ("", "", p.dim, false) }
+    let op = d.operations[id]
+    (op.title(), op.kind.label(), method_ink(op.kind, p), s.graph.modified(id))
+}
+
+priv fn method_ink(k: gql.Method, p: Palette) -> ui.Color {
+    match k {
+        .Query => p.blue
+        .Mutation => p.amber
+        .Subscription => p.green
+    }
+}
+
+priv fn catalog_keys(mut v: ui.View<Msg>, size: u64, rpc_page: bool) {
+    let ctrl = ui.Mods { cmd: true }
+    let plain = ui.Mods {}
+    if rpc_page {
+        v.key(.Char { ch: 102 }, ctrl, .Rpc(.Find))
+        v.key(.Enter, ctrl, .Rpc(.Convert))
+        v.key(.Char { ch: 99 }, ui.Mods { cmd: true, shift: true }, .Rpc(.Copy(true)))
+        v.key(.Char { ch: 106 }, ui.Mods { cmd: true, shift: true }, .Rpc(.Copy(false)))
+    } else {
+        v.key(.Char { ch: 102 }, ctrl, .Graph(.Find))
+        v.key(.Enter, ctrl, .Graph(.Check))
+        v.key(.Char { ch: 99 }, ui.Mods { cmd: true, shift: true }, .Graph(.Copy))
+    }
+    v.key(.Escape, plain, .LeaveField)
+    v.key(.Up, plain, catalog_move(rpc_page, .Up, size))
+    v.key(.Down, plain, catalog_move(rpc_page, .Down, size))
+    v.key(.Home, plain, catalog_move(rpc_page, .First, size))
+    v.key(.End, plain, catalog_move(rpc_page, .Last, size))
+    v.key(.PageUp, plain, catalog_move(rpc_page, .PageUp, size))
+    v.key(.PageDown, plain, catalog_move(rpc_page, .PageDown, size))
+}
+
+fn catalog_list(mut v: ui.View<Msg>, p: Palette, s: State, ids: Vec<u64>, cursor: u64, query: str, width: f32, size: u64) {
+    let rpc_page = s.page == .Rpc
+    catalog_keys(mut v, size, rpc_page)
+    let first = cursor / size * size
+    let count = ids.len()
+    let last = if first + size < count { first + size } else { count }
+    v.col("list", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
+        v.row("search", ui.Box { pad: ui.Insets.all(12.0) }) { mut v =>
+            field(mut v, "filter", if rpc_page { "Find method   Ctrl F" } else { "Find operation   Ctrl F" }, query, p, |move text| {
+                if rpc_page { Msg.Rpc(.Filter(move text)) } else { Msg.Graph(.Filter(move text)) }
+            })
+            v.on_key(.Enter, ui.Mods {}, .LeaveField)
+        }
+        rule(mut v, "head", p)
+        v.col("rows", ui.Box { h: .Fill }) { mut v =>
+            for pos in first..last {
+                let id = ids[pos]
+                let (name, kind, color, edited) = catalog_item(s, id, p)
+                let active = pos == cursor
+                let style = v.style(ui.Style {
+                    bg: .Some(if active { p.tint } else { p.base })
+                    hover_bg: .Some(if active { p.tint } else { p.raised })
+                })
+                v.row_ix(pos, ui.Box { h: .Fixed(56.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0), style }) { mut v =>
+                    v.col("detail", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                        label(mut v, "name", cell_text(name, width - 58.0), p.text, 14.0, ui.FACE_SEMIBOLD)
+                        label(mut v, "kind", kind, color, 12.0, ui.FACE_MONO)
+                    }
+                    if edited { label(mut v, "edited", "•", p.amber, 16.0, ui.FACE_SEMIBOLD) }
+                }
+                v.on_click(if rpc_page { .Rpc(.Select(pos)) } else { .Graph(.Select(pos)) })
+            }
+            if count == 0 {
+                v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    label(mut v, "text", "No matches", p.dim, 13.0, ui.FACE_MEDIUM)
+                }
+            }
+        }
+        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+            if ev.kind is .Wheel { dy, .. } && dy != 0.0 {
+                let direction = if dy > 0.0 { Travel.Down } else { Travel.Up }
+                .Send(catalog_move(rpc_page, direction, size))
+            } else { .Pass }
+        }
+        rule(mut v, "foot", p)
+        v.row("pages", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            let from = if count == 0 { 0u64 } else { first + 1 }
+            label(mut v, "range", "$from–$last of $count", p.dim, 12.0, ui.FACE_MONO)
+            v.space()
+            if first > 0 { button(mut v, "prev", "‹", p, .Normal, catalog_move(rpc_page, .PageUp, size)) }
+            if last < count { button(mut v, "next", "›", p, .Normal, catalog_move(rpc_page, .PageDown, size)) }
+        }
+    }
+}

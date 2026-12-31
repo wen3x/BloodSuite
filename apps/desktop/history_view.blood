@@ -190,6 +190,7 @@ fn history_view(s: State, mut v: ui.View<Msg>, p: Palette) {
     let size = rows_visible(height)
     history_keys(mut v, size)
     v.key(.Char { ch: 105 }, ui.Mods { cmd: true }, .Details)
+    v.key(.Char { ch: 112 }, ui.Mods { cmd: true, shift: true }, .Rpc(.FromHistory(.Request)))
     v.key(.Char { ch: 103 }, ui.Mods { cmd: true, shift: true }, .Graph(.FromHistory))
     v.key(.Char { ch: 114 }, ui.Mods { cmd: true }, .Repeat(.FromArchive))
     if s.contract.spec is .Some(_) {

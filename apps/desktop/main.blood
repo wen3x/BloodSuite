@@ -1,7 +1,7 @@
 namespace desktop
 
 @derive(Copy, Eq)
-enum Page { Home, History, Open, Decoder, Commands, Settings, Intercept, Repeater, Streams, Api, Graph }
+enum Page { Home, History, Open, Decoder, Commands, Settings, Intercept, Repeater, Streams, Api, Graph, Rpc }
 
 enum Msg {
     Go(Page)
@@ -10,6 +10,7 @@ enum Msg {
     Feed(FeedAction)
     Api(ApiAction)
     Graph(GraphAction)
+    Rpc(RpcAction)
     Review(ReviewAction)
     Value(ValueAction)
     FeedExample
@@ -78,6 +79,9 @@ struct State {
     confirm_tab: Option<u64> = .None
     repeat_mode: history.ViewMode = .Pretty
     contract: api.Session = api.Session.empty()
+    calls: rpc.Session = rpc.Session.empty()
+    rpc_pane: RpcPane = .Definition
+    confirm_rpc: Option<(u64, rpc.Side)> = .None
     graph: gql.Session = gql.Session.empty()
     pending_graph: Option<(str, gql.Document)> = .None
     confirm_graph: Option<u64> = .None
@@ -106,8 +110,9 @@ fn State.go(mut s: State, page: Page) {
     s.confirm_copy = .None
     s.pending_graph = .None
     s.confirm_graph = .None
+    s.confirm_rpc = .None
     s.confirm_close = false
-    if s.page is .History | .Home | .Decoder | .Intercept | .Repeater | .Streams | .Api | .Graph { s.back = s.page }
+    if s.page is .History | .Home | .Decoder | .Intercept | .Repeater | .Streams | .Api | .Graph | .Rpc { s.back = s.page }
     s.page = page
     s.loading = false
     s.error = ""
@@ -121,6 +126,12 @@ fn State.open(mut s: State) needs { std.sys.Fs } {
 
 fn State.finish_import(mut s: State, move result: Result<Loaded, str>) {
     match move result {
+        .Ok(.Rpc(session)) => {
+            s.calls = move session
+            s.rpc_pane = .Definition
+            s.go(.Rpc)
+            s.path = ""
+        }
         .Ok(.GraphOps(name, doc)) => s.import_graph(move name, move doc)
         .Ok(.GraphTypes(name, schema)) => {
             s.graph.attach(move name, move schema)
@@ -172,7 +183,8 @@ fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui
     s.notice = ""
     if !(msg is .Api(.FromHistory)) { s.confirm_copy = .None }
     if !(msg is .Graph(.FromHistory)) { s.confirm_graph = .None }
-    if !(msg is .Api(.Close) | .Graph(.Close)) { s.confirm_close = false }
+    if !(msg is .Rpc(.FromHistory(_))) { s.confirm_rpc = .None }
+    if !(msg is .Api(.Close) | .Graph(.Close) | .Rpc(.Close)) { s.confirm_close = false }
     match move msg {
         .Close => cmds.quit()
         .Fullscreen => cmds.fullscreen()
@@ -202,6 +214,7 @@ fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui
         .FeedSwitch => { let other = !s.showing_lab; s.show_lab(other); s.archive.open_feed(false) }
         .Value(action) => s.value_action(move action, mut cmds)
         .Review(action) => s.review_action(action, host)
+        .Rpc(action) => s.rpc_action(move action, host, mut cmds)
         .Graph(action) => s.graph_action(move action, host, mut cmds)
         .Api(action) => s.api_action(move action, host, mut cmds)
         .Feed(action) => s.feed_action(move action, host, mut cmds)

@@ -89,17 +89,7 @@ fn State.graph_action(mut s: State, move action: GraphAction, host: u64, mut cmd
         .Travel { direction, size } => {
             let count = s.graph.ids.len()
             let at = s.graph.cursor
-            if count > 0 {
-                let pos = match direction {
-                    .First => 0u64
-                    .Last => count - 1
-                    .Up => at.saturating_sub(1)
-                    .Down => at + 1
-                    .PageUp => at.saturating_sub(size)
-                    .PageDown => at.saturating_add(size)
-                }
-                s.graph.select(if pos < count { pos } else { count - 1 })
-            }
+            if count > 0 { s.graph.select(direction.position(at, size, count)) }
         }
         .Edit(text) => { let _ = s.graph.edit(move text) }
         .Reset => s.graph.reset()

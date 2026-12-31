@@ -58,6 +58,7 @@ jobs:
           timeout 90 scripts/test-contract
           timeout 90 scripts/test-graphql
           timeout 90 scripts/test-rpc
+          timeout 90 scripts/test-rpc-editor
           timeout 90 scripts/test-graph-editor
           timeout 90 scripts/test-review
           timeout 90 scripts/test-proxy

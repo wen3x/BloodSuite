@@ -61,13 +61,13 @@ test "the RPC index is count-only and explicit conversions do not echo private d
         assert !counts.contains("user") && !counts.contains("Vault") && !counts.contains("Private")
         let path = "/user.v1.Vault/Private"
         std.sys.write_text("request.json", r#"{"id":"42"}"#)?
-        let .Ok(encoded) = convert_rpc("private.proto", path, .Request, "request.json", true, false) else { assert false; return }
+        let .Ok(encoded) = convert_rpc("private.proto", path, .Request, "request.json", .Encode, false) else { assert false; return }
         assert encoded == "AAAAAAIIKg=="
         std.sys.write_text("reply.b64", "$encoded\n")?
-        let decoded = convert_rpc("private.proto", path, .Response, "reply.b64", false, false)
+        let decoded = convert_rpc("private.proto", path, .Response, "reply.b64", .Decode, false)
         assert decoded is .Ok(output) && output == r#"[{"id":"42"}]"#
         std.sys.write_text("request.json", r#"{"id":"private"}"#)?
-        let invalid = convert_rpc("private.proto", path, .Request, "request.json", true, false)
+        let invalid = convert_rpc("private.proto", path, .Request, "request.json", .Encode, false)
         assert invalid is .Err(reason) && !reason.contains("private")
     }
 }

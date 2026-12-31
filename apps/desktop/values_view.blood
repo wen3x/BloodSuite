@@ -115,7 +115,7 @@ fn values_view(s: State, e: Values, mut v: ui.View<Msg>, p: Palette) {
         v.row("top", ui.Box { h: .Fixed(64.0), align: .Center, gap: 14.0, pad: ui.Insets.xy(18.0, 0.0), style: surface(mut v, p.surface) }) { mut v =>
             logo(mut v, p)
             label(mut v, "title", "JSON fields", p.text, 19.0, ui.FACE_BOLD)
-            let source = match e.page { .Graph => "GraphQL", .Api => "API", .Repeater => "Repeater", _ => "Proxy" }
+            let source = match e.page { .Rpc => "RPC", .Graph => "GraphQL", .Api => "API", .Repeater => "Repeater", _ => "Proxy" }
             label(mut v, "source", source, p.dim, 13.0, ui.FACE_MEDIUM)
             if e.page == .Intercept {
                 label(mut v, "remaining", "Paused   ${s.browser.remaining} s left", p.amber, 13.0, ui.FACE_MONO)

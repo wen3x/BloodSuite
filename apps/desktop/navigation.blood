@@ -5,6 +5,19 @@ namespace desktop
 @derive(Copy, Eq)
 enum Travel { Up, Down, First, Last, PageUp, PageDown }
 
+fn Travel.position(direction: Travel, at: u64, size: u64, count: u64) -> u64 {
+    let last = count.saturating_sub(1)
+    let pos = match direction {
+        .First => 0u64
+        .Last => last
+        .Up => at.saturating_sub(1)
+        .Down => at.saturating_add(1)
+        .PageUp => at.saturating_sub(size)
+        .PageDown => at.saturating_add(size)
+    }
+    if pos > last { last } else { pos }
+}
+
 fn rows_visible(height: f32) -> u64 {
     if height < 630.0 { 5 } else if height < 735.0 { 7 } else if height < 880.0 { 10 }
     else { std.f32.clamp(std.f32.floor((height - 460.0) / 29.0), 14.0, 60.0).to_u64() }
@@ -29,25 +42,17 @@ fn Archive.focus_row(mut a: Archive, pos: u64) {
 
 fn Archive.travel(mut a: Archive, size: u64, direction: Travel) {
     if size == 0 || a.ids.len() == 0 { return }
-    let last = a.ids.len() - 1
     let first = a.start(size)
     let paging = direction == .PageUp || direction == .PageDown
     let visible = a.cursor >= first && a.cursor - first < size
     let at = if paging && !visible { first } else { a.cursor }
-    let pos = match direction {
-        .First => 0u64
-        .Last => last
-        .Up => at.saturating_sub(1)
-        .Down => at + 1
-        .PageUp => at.saturating_sub(size)
-        .PageDown => at.saturating_add(size)
-    }
+    let pos = direction.position(at, size, a.ids.len())
     a.first = match direction {
         .PageUp => first.saturating_sub(size)
         .PageDown => first.saturating_add(size)
         _ => first
     }
-    a.focus_row(if pos > last { last } else { pos })
+    a.focus_row(pos)
     a.first = a.start(size)
     a.wheel = 0.0
 }

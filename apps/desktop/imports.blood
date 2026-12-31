@@ -10,11 +10,13 @@ struct ImportJob {
 enum Loaded {
     Log(Archive)
     Contract(api.Session)
+    Rpc(rpc.Session)
     GraphOps(str, gql.Document)
     GraphTypes(str, gql.Schema)
 }
 
 fn load_document(path: str, checkpoint: |u64| -> bool) -> Result<Loaded, str> needs { std.sys.Fs } {
+    if rpc_path(path) { return read_rpc(path, checkpoint) }
     if graph_path(path) { return read_graph(path, checkpoint) }
     if !api_path(path) {
         let archive = load_monitored(path, checkpoint)

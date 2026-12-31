@@ -22,6 +22,7 @@ fn State.save_exchange(mut s: State, move exchange: wire.Exchange, move original
             // Eviction renumbers the local log and invalidates confirmations.
             s.confirm_copy = .None
             s.confirm_graph = .None
+            s.confirm_rpc = .None
             if reading && s.archive.selected == .Some(0) {
                 s.review = .None
                 s.notice = "The selected exchange left the local log"

@@ -2,7 +2,24 @@
 
 BloodSuite reads one self-contained proto3 schema using Blood's `proto.gen` front end and `proto` wire codecs. It never follows imports, contacts a server or writes generated source. Each method has a separate input and output type. Streaming can apply independently to the client and server.
 
-## Try the bundled schema
+## Work in the RPC tab
+
+1. Open `examples/notes.proto` with **Ctrl+O** or run `./bloodsuite examples/notes.proto`. **Ctrl+9** returns to the editor. Search with **Ctrl+F**, leave the search field with **Esc** and use the arrow keys to select a method.
+2. Select **Find**, **Request** and **gRPC**. The schema shows each field number, JSON name, original name and type. Change the sample directly or press **Ctrl+E** to edit a field. **Paste JSON** accepts formatted input.
+3. Press **Ctrl+Enter** to encode the draft, then switch between **Schema**, **Decoded** and **Hex**. **Ctrl+Shift+C** copies the binary result as Base64. **Ctrl+Shift+J** copies the JSON editor text, including any unvalidated edits.
+4. Choose **Watch** and **Response** for an array of messages. Switch to **Protobuf** for a single message without the gRPC prefix. Each method, direction and framing has an independent draft. **Reset** restores the generated example.
+
+![A pair of decoded Watch responses in the RPC editor](../images/rpc.png)
+
+### Inspect a recorded call
+
+Open a HAR and its matching schema in either order. Select a row in History and press **Ctrl+Shift+P** for the request. You can also switch to **RPC** and choose **History request** or **History response**. An edited draft with different content requires a second click or shortcut. The original archive stays unchanged.
+
+BloodSuite matches an exact POST method path such as `/notes.v1.Notes/Watch`. It reads the chosen side's recorded body and its media type. Use `application/grpc` or `application/grpc+proto` for framed messages and `application/protobuf` or `application/x-protobuf` for bare Protobuf. The HAR payload may have `encoding` set to `base64`. Headers, URL parameters and the other body stay out of the editor. **Message fields themselves can contain sensitive data.** Only copy data you intend to put on the system clipboard.
+
+**Paste Base64** also opens a recorded binary message. While the status reads **Original bytes**, copying Base64 preserves the exact bytes, even after switching methods. Editing JSON or pressing **Encode** replaces that representation. There is room for 32 imported or edited drafts in memory. Closing the schema or quitting ends the session. Hex shows the first 4 KiB and Decoded shows up to 32 KiB. Copies use the full current value.
+
+## Try the bundled schema in the terminal
 
 Run these commands from the extracted archive.
 

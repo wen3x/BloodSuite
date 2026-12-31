@@ -1,0 +1,106 @@
+namespace desktop
+
+priv fn service_doc() -> str {
+    r#"syntax = "proto3";
+    package notes.v1;
+    service Notes {
+        rpc Find (Lookup) returns (Lookup);
+        rpc Watch (Lookup) returns (stream Lookup);
+    }
+    message Lookup { uint64 id = 1; bool include_labels = 2; }"#
+}
+
+priv fn saved_rpc() -> State fails { rpc.Error } {
+    State { page: .Rpc, calls: rpc.Session.open("test.proto", rpc.parse(service_doc())?) }
+}
+
+test "RPC files stage a discard before replacing edits and retain other tabs on a failed or cancelled import" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("test.PROTO", service_doc())?
+        std.sys.write_text("broken.proto", "syntax")?
+        let s = State { path: "test.PROTO" }
+        s.archive = example_archive()
+        let n = s.archive.rows.len()
+        s.open()
+        assert s.page == .Rpc && s.calls.name == "test.PROTO" && s.calls.selected == .Some(0)
+        assert s.calls.edit("{}")
+        s.go(.Open)
+        s.path = "broken.proto"
+        s.accept_path()
+        assert !s.loading && s.replace_input == "broken.proto" && s.error != ""
+        s.go(.Rpc)
+        assert s.replace_input == "" && s.calls.json == "{}"
+        s.go(.Open)
+        s.path = "broken.proto"
+        s.accept_path()
+        s.accept_path()
+        assert s.loading
+        s.open()
+        assert s.page == .Open && s.error != "" && s.calls.json == "{}"
+        let calls = 0u64
+        let cancelled = load_document("test.PROTO", |_| { calls += 1; calls < 2 })
+        assert cancelled is .Err(_) && calls == 2 && s.archive.rows.len() == n
+    }
+}
+
+test "RPC fields and navigation invalidate previews and isolate the two directions and formats" {
+    provide { ui.WindowHost } {
+        let s = saved_rpc()?
+        let cmds = ui.Cmds.new<Msg>()
+        s.rpc_action(.Convert, 0, mut cmds)
+        assert s.rpc_pane == .Decoded && s.calls.preview is .Some(p) && p.size == 9
+        s.rpc_action(.Pane(.Hex), 0, mut cmds)
+        assert s.rpc_pane == .Hex
+        s.open_values()
+        assert s.values is .Some(_)
+        s.value_action(.Set("\"77\""), mut cmds)
+        s.apply_values()
+        assert s.rpc_pane == .Definition && s.calls.preview is .None && s.calls.json.contains("77")
+        s.rpc_action(.Side(.Response), 0, mut cmds)
+        assert s.calls.json.contains("42")
+        s.rpc_action(.Travel { direction: .Last, size: 3 }, 0, mut cmds)
+        assert s.calls.selected == .Some(1) && s.calls.json.starts_with("[{")
+        s.rpc_action(.Format(true), 0, mut cmds)
+        assert s.calls.json.starts_with("{")
+        s.rpc_action(.Filter("find"), 0, mut cmds)
+        s.rpc_action(.Format(false), 0, mut cmds)
+        s.rpc_action(.Side(.Request), 0, mut cmds)
+        assert s.calls.json.contains("77") && s.calls.changed() == 1
+        s.rpc_action(.Close, 0, mut cmds)
+        assert s.confirm_close && s.calls.schema is .Some(_)
+        s.rpc_action(.Close, 0, mut cmds)
+        assert !s.confirm_close && s.calls.schema is .None
+    }
+}
+
+test "History RPC confirmation belongs only to the same record and direction" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed } {
+        let s = saved_rpc()?
+        let r = wire.Exchange {
+            request: wire.Request {
+                method: "POST", url: "https://example.test/notes.v1.Notes/Watch?private"
+                body: wire.Body { mime: "application/grpc", encoding: "base64", content: .Some("AAAAAAIIKg==") }
+            }
+            response: wire.Response {
+                status: 200
+                body: wire.Body { mime: "application/grpc+proto", encoding: "base64", content: .Some("AAAAAAIIKgAAAAAA") }
+            }
+        }
+        s.archive = Archive.from_log("test", [move r])
+        s.calls.select(1)
+        assert s.calls.edit("{}")
+        s.calls.choose(.Response, false)
+        assert s.calls.edit("[]")
+        s.go(.History)
+        let cmds = ui.Cmds.new<Msg>()
+        let one = update(mut s, .Rpc(.FromHistory(.Request)), move cmds, 0)
+        assert s.page == .History && s.confirm_rpc is .Some((0, .Request))
+        let two = update(mut s, .Rpc(.FromHistory(.Response)), move one, 0)
+        assert s.page == .History && s.confirm_rpc is .Some((0, .Response)) && s.calls.json == "[]"
+        let _ = update(mut s, .Rpc(.FromHistory(.Response)), move two, 0)
+        assert s.page == .Rpc && s.rpc_pane == .Decoded && s.calls.json == r#"[{"id":"42"},{}]"#
+        assert !s.archive.reveal && s.calls.preview is .Some(p) && p.original && p.count == 2
+        s.calls.choose(.Request, false)
+        assert s.calls.json == "{}"
+    }
+}

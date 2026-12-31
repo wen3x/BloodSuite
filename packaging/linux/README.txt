@@ -7,6 +7,7 @@ Extract the complete archive. In the extracted directory run
   ./bloodsuite path/to/archive.har
   ./bloodsuite examples/notes.yaml
   ./bloodsuite examples/notes.graphql
+  ./bloodsuite examples/notes.proto
   ./bloodsuite --check-rpc examples/notes.proto Watch
   ./bloodsuite --check-api examples/notes.yaml
   ./bloodsuite --check-graphql examples/notes.graphql examples/notes-schema.graphql
@@ -37,6 +38,12 @@ YAML or JSON, select an operation and press Ctrl+Enter. Ctrl+Page Down
 changes the example response. Use Ctrl+Shift+R on a matching History row
 to import its method, path and text body. Reveal query fields in History
 first if you want to include them.
+
+Ctrl+9 opens RPC. Load examples/notes.proto with Ctrl+O. Switch between
+Request and Response. Ctrl+Enter encodes JSON, Ctrl+Shift+C copies Base64
+and Ctrl+Shift+J copies the editor text. With a matching HAR request
+selected, Ctrl+Shift+P imports its body. Use History response in RPC for
+the reply. Message contents can include private data.
 
 --check-rpc prints counts for a local proto3 schema. --rpc-encode
 and --rpc-decode convert JSON and Base64 gRPC messages offline and

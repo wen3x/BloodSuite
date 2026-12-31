@@ -64,6 +64,8 @@ Run `./bloodsuite --check-graphql examples/notes.graphql examples/notes-schema.g
 
 ## Inspect Protobuf and gRPC
 
+Open `examples/notes.proto` with **Ctrl+O**. Press **Ctrl+9** for RPC, select **Request** or **Response** and encode the sample with **Ctrl+Enter**. In History, **Ctrl+Shift+P** decodes a matching request. Choose **History response** in RPC to inspect a recorded reply.
+
 Run `./bloodsuite --check-rpc examples/notes.proto Watch` to index the [sample service](docs/guides/rpc.md). The offline converters support unary messages, client and server streams, bidirectional streams and bare Protobuf. The conversion commands output message data.
 
 ## Check recorded traffic

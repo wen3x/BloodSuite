@@ -1,79 +1,5 @@
 namespace desktop
 
-priv fn graph_keys(mut v: ui.View<Msg>, size: u64) {
-    let ctrl = ui.Mods { cmd: true }
-    let plain = ui.Mods {}
-    v.key(.Char { ch: 102 }, ctrl, .Graph(.Find))
-    v.key(.Enter, ctrl, .Graph(.Check))
-    v.key(.Escape, plain, .LeaveField)
-    v.key(.Char { ch: 99 }, ui.Mods { cmd: true, shift: true }, .Graph(.Copy))
-    v.key(.Up, plain, .Graph(.Travel { direction: .Up, size }))
-    v.key(.Down, plain, .Graph(.Travel { direction: .Down, size }))
-    v.key(.Home, plain, .Graph(.Travel { direction: .First, size }))
-    v.key(.End, plain, .Graph(.Travel { direction: .Last, size }))
-    v.key(.PageUp, plain, .Graph(.Travel { direction: .PageUp, size }))
-    v.key(.PageDown, plain, .Graph(.Travel { direction: .PageDown, size }))
-}
-
-priv fn method_ink(k: gql.Method, p: Palette) -> ui.Color {
-    match k {
-        .Query => p.blue
-        .Mutation => p.amber
-        .Subscription => p.green
-    }
-}
-
-priv fn graph_list(mut v: ui.View<Msg>, p: Palette, a: gql.Session, d: gql.Document, width: f32, size: u64) {
-    let first = a.cursor / size * size
-    let count = a.ids.len()
-    let last = if first + size < count { first + size } else { count }
-    v.col("list", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
-        v.row("search", ui.Box { pad: ui.Insets.all(12.0) }) { mut v =>
-            field(mut v, "filter", "Find operation   Ctrl F", a.query, p, |move text| { Msg.Graph(.Filter(move text)) })
-            v.on_key(.Enter, ui.Mods {}, .LeaveField)
-        }
-        rule(mut v, "head", p)
-        v.col("rows", ui.Box { h: .Fill }) { mut v =>
-            for pos in first..last {
-                let id = a.ids[pos]
-                let op = d.operations[id]
-                let active = pos == a.cursor
-                let style = v.style(ui.Style {
-                    bg: .Some(if active { p.tint } else { p.base })
-                    hover_bg: .Some(if active { p.tint } else { p.raised })
-                })
-                v.row_ix(pos, ui.Box { h: .Fixed(56.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0), style }) { mut v =>
-                    v.col("detail", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
-                        label(mut v, "name", cell_text(op.title(), width - 58.0), p.text, 14.0, ui.FACE_SEMIBOLD)
-                        label(mut v, "kind", op.kind.label(), method_ink(op.kind, p), 12.0, ui.FACE_MONO)
-                    }
-                    if a.modified(id) { label(mut v, "edited", "•", p.amber, 16.0, ui.FACE_SEMIBOLD) }
-                }
-                v.on_click(.Graph(.Select(pos)))
-            }
-            if count == 0 {
-                v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    label(mut v, "text", "No matching operations", p.dim, 13.0, ui.FACE_MEDIUM)
-                }
-            }
-        }
-        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
-            if ev.kind is .Wheel { dy, .. } && dy != 0.0 {
-                let direction = if dy > 0.0 { Travel.Down } else { Travel.Up }
-                .Send(.Graph(.Travel { direction, size }))
-            } else { .Pass }
-        }
-        rule(mut v, "foot", p)
-        v.row("pages", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-            let from = if count == 0 { 0u64 } else { first + 1 }
-            label(mut v, "range", "$from–$last of $count", p.dim, 12.0, ui.FACE_MONO)
-            v.space()
-            if first > 0 { button(mut v, "prev", "‹", p, .Normal, .Graph(.Travel { direction: .PageUp, size })) }
-            if last < count { button(mut v, "next", "›", p, .Normal, .Graph(.Travel { direction: .PageDown, size })) }
-        }
-    }
-}
-
 priv fn graph_header(mut v: ui.View<Msg>, p: Palette, s: State, width: f32) {
     let a = s.graph
     v.row("toolbar", ui.Box { align: .Center, h: .Fixed(58.0), pad: ui.Insets.xy(18.0, 0.0), gap: 12.0 }) { mut v =>
@@ -206,13 +132,12 @@ fn graph_view(s: State, mut v: ui.View<Msg>, p: Palette) {
     let list = std.f32.clamp(width * 0.23, 218.0, 340.0)
     let size = std.f32.clamp(std.f32.floor((v.height() - 255.0) / 56.0), 1.0, 60.0).to_u64()
     v.key(.Char { ch: 103 }, ui.Mods { cmd: true, shift: true }, .Graph(.FromHistory))
-    if a.document is .Some(_) { graph_keys(mut v, size) }
     v.col("graph", ui.Box { h: .Fill }) { mut v =>
         graph_header(mut v, p, s, width)
         rule(mut v, "line", p)
         if a.document is .Some(d) && a.selected is .Some(id) {
             v.row("content", ui.Box { h: .Fill }) { mut v =>
-                graph_list(mut v, p, a, d, list, size)
+                catalog_list(mut v, p, s, a.ids, a.cursor, a.query, list, size)
                 v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fill, style: surface(mut v, p.line) })
                 graph_editor(mut v, p, a, d.operations[id], width - list - 1.0)
             }

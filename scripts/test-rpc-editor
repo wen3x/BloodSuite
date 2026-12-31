@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Exercise the offline RPC editor and HAR transfers on an isolated X11 display."""
+import base64
+import json
+from pathlib import Path
+import subprocess as sub
+import tempfile
+import time
+
+from x11_support import APP, ROOT, application, isolate, require, run
+
+
+def b64(data):
+    return base64.b64encode(data).decode('ascii')
+
+
+def frame(data):
+    return b'\0' + len(data).to_bytes(4, 'big') + data
+
+
+def exercise(window, archive):
+    def copy_bytes():
+        window.key('ctrl+shift+c')
+        return run('xclip', '-selection', 'clipboard', '-o', timeout=3)
+
+    def copy_json():
+        window.key('ctrl+shift+j')
+        return json.loads(run('xclip', '-selection', 'clipboard', '-o', timeout=3))
+
+    window.key('ctrl+Return')
+    require(copy_bytes(), b64(frame(b'\x08\x2a\x10\x01')))
+    require(copy_json(), {'id': '42', 'includeLabels': True})
+    window.resize(820, 560)
+    window.key('ctrl+e')
+    window.click(452, 145)
+    window.key('ctrl+a')
+    window.type_text('"77"')
+    window.key('ctrl+Return')
+    require(copy_json(), {'id': '77', 'includeLabels': True})
+    require(copy_bytes(), b64(frame(b'\x08\x4d\x10\x01')))
+    print('Checked exact gRPC bytes, decoded JSON and a staged field edit')
+
+    # A message can have the same decoded fields in a different wire order.
+    window.click(762, 141)
+    sub.run(['xclip', '-selection', 'clipboard'], input=b'EAEIKg==',
+            stdout=sub.DEVNULL, stderr=sub.DEVNULL, check=True, timeout=4)
+    window.click(679, 402)
+    require(copy_json(), {'id': '42', 'includeLabels': True})
+    window.click(354, 139)
+    window.click(266, 139)
+    require(copy_bytes(), 'EAEIKg==')
+    window.key('ctrl+Return')
+    require(copy_bytes(), 'CCoQAQ==')
+    window.click(693, 139)
+    before = copy_bytes()
+    require(before, b64(frame(b'\x08\x4d\x10\x01')))
+    window.click(419, 443)
+    window.key('ctrl+a')
+    window.type_text('{"id":false}')
+    window.key('Escape')
+    window.key('ctrl+Return')
+    require(copy_bytes(), before)
+    window.click(772, 405)
+    require(copy_json(), {'id': '42', 'includeLabels': True})
+    print('Checked exact imported bytes across switches, explicit encoding and error recovery')
+
+    window.key('ctrl+f')
+    window.type_text('watch')
+    window.key('Escape')
+    require(copy_json(), {'id': '42', 'includeLabels': True})
+    window.key('ctrl+o')
+    window.type_text(str(archive))
+    window.key('Return')
+    time.sleep(0.9)
+    window.key('ctrl+shift+p')
+    require(copy_json(), {'id': '42'})
+    require(copy_bytes(), b64(frame(b'\x08\x2a')))
+    window.click(567, 86)
+    require(copy_json(), [{'id': '42'}, {}])
+    require(copy_bytes(), b64(frame(b'\x08\x2a') + frame(b'')))
+    window.click(762, 141)
+    require(copy_json()['displayName'], 'Example')
+    window.click(696, 139)
+    window.key('ctrl+2')
+    window.key('ctrl+9')
+    require(copy_json(), [{'id': '42'}, {}])
+    print('Checked a recorded request, two response frames and independent drafts')
+
+
+if __name__ == '__main__':
+    isolate(__file__)
+    examples = ROOT / 'examples' if APP.parent == ROOT / 'build' else APP.parent / 'examples'
+    with tempfile.TemporaryDirectory(prefix='bloodsuite-rpc-editor-') as name:
+        archive = Path(name) / 'local.har'
+        request = {
+            'url': 'https://example.test/notes.v1.Notes/Watch?private',
+            'method': 'POST',
+            'headers': [{'name': 'Cookie', 'value': 'private'}],
+            'postData': {'mimeType': 'application/grpc', 'encoding': 'base64', 'text': b64(frame(b'\x08\x2a'))}
+        }
+        stream = frame(b'\x08\x2a') + frame(b'')
+        response = {
+            'status': 200,
+            'content': {'mimeType': 'application/grpc+proto', 'encoding': 'base64', 'text': b64(stream)}
+        }
+        archive.write_text(json.dumps({'log': {'entries': [{'request': request, 'response': response}]}}))
+        with application(examples / 'notes.proto') as app:
+            exercise(app, archive)

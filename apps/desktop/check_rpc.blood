@@ -16,7 +16,7 @@ fn load_rpc(path: str) -> Result<rpc.Schema, str> needs { std.sys.Fs } {
     }
 }
 
-@derive(Copy, std.Json)
+@derive(std.Json)
 struct RpcCounts {
     services: u64
     methods: u64
@@ -48,21 +48,24 @@ fn check_rpc(path: str, query: str) -> Result<str, str> needs { std.sys.Fs } {
     .Ok(std.json.encode(counts))
 }
 
-fn convert_rpc(schema_path: str, path: str, side: rpc.Side, input: str, encode: bool, bare: bool)
+@derive(Copy, Eq)
+enum RpcConversion { Encode, Decode }
+
+fn convert_rpc(schema_path: str, path: str, side: rpc.Side, input: str, conversion: RpcConversion, bare: bool)
     -> Result<str, str> needs { std.sys.Fs } {
     let schema = match load_rpc(schema_path) {
         .Err(reason) => return .Err(move reason)
         .Ok(s) => move s
     }
     let .Some(id) = schema.find(path) else { return .Err("Unknown RPC method. Use /package.Service/Method.") }
-    let limit = if encode { rpc.MAX_MESSAGE } else { rpc.MAX_BASE64 }
+    let limit = if conversion == .Encode { rpc.MAX_MESSAGE } else { rpc.MAX_BASE64 }
     let .Ok(data) = try std.sys.Fs.read_regular_bounded(input, limit) else {
         return .Err("Choose a readable local message file up to $limit bytes.")
     }
     let .Ok(text) = try std.text.from_utf8_slice(data.view_of()) else {
         return .Err("Expected UTF-8 JSON or Base64.")
     }
-    if encode {
+    if conversion == .Encode {
         let result = schema.to_base64(id, side, text, bare)
         return match move result {
             .Ok(output) => .Ok(move output)
@@ -106,5 +109,5 @@ fn rpc_cli(command: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } 
         return 2
     }
     let side = if direction == "request" { rpc.Side.Request } else { rpc.Side.Response }
-    rpc_output(convert_rpc(schema, path, side, input, command == "--rpc-encode", flag == "--bare"))
+    rpc_output(convert_rpc(schema, path, side, input, if command == "--rpc-encode" { .Encode } else { .Decode }, flag == "--bare"))
 }
