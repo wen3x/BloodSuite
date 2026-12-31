@@ -62,6 +62,10 @@ Open `examples/notes.graphql` and `examples/notes-schema.graphql` with **Ctrl+O*
 
 Run `./bloodsuite --check-graphql examples/notes.graphql examples/notes-schema.graphql` in the extracted build to check two queries, a mutation and a subscription against [the supplied SDL schema](docs/guides/graphql.md). The report contains counts only. No server is involved.
 
+## Inspect Protobuf and gRPC
+
+Run `./bloodsuite --check-rpc examples/notes.proto Watch` to index the [sample service](docs/guides/rpc.md). The offline converters support unary messages, client and server streams, bidirectional streams and bare Protobuf. The conversion commands output message data.
+
 ## Check recorded traffic
 
 With a specification open, choose **Check** (**Ctrl+J**) in History to check the selected request and response. Use `./bloodsuite --check-contract examples/notes.yaml notes.har` to check a HAR against a local OpenAPI file. The [JSON report](docs/guides/contract-checks.md) contains counts and source row numbers without exporting request contents. No connection is opened.

@@ -7,6 +7,7 @@ Extract the complete archive. In the extracted directory run
   ./bloodsuite path/to/archive.har
   ./bloodsuite examples/notes.yaml
   ./bloodsuite examples/notes.graphql
+  ./bloodsuite --check-rpc examples/notes.proto Watch
   ./bloodsuite --check-api examples/notes.yaml
   ./bloodsuite --check-graphql examples/notes.graphql examples/notes-schema.graphql
   ./bloodsuite --check-contract examples/notes.yaml path/to/notes.har
@@ -36,6 +37,11 @@ YAML or JSON, select an operation and press Ctrl+Enter. Ctrl+Page Down
 changes the example response. Use Ctrl+Shift+R on a matching History row
 to import its method, path and text body. Reveal query fields in History
 first if you want to include them.
+
+--check-rpc prints counts for a local proto3 schema. --rpc-encode
+and --rpc-decode convert JSON and Base64 gRPC messages offline and
+print their contents. Add --bare for one plain Protobuf message.
+Run ./bloodsuite --help for the argument order.
 
 Ctrl+8 opens the GraphQL editor. Open examples/notes.graphql and then
 examples/notes-schema.graphql with Ctrl+O. Ctrl+Enter checks the operation

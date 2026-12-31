@@ -25,6 +25,7 @@ pub enum Error {
     Wire
     Frame
     Compression
+    Base64
     Multiple
     Array
     Empty
@@ -47,6 +48,7 @@ pub fn Error.message(e: Error) -> str {
         .Wire => "Invalid Protobuf data for this message."
         .Frame => "Invalid or incomplete gRPC frame."
         .Compression => "Compressed gRPC frames require a negotiated codec."
+        .Base64 => "Invalid standard Base64 message."
         .Multiple => "Expected one message on this side of the method."
         .Array => "Use a JSON array on the streaming side of this method."
         .Empty => "No message data recorded."

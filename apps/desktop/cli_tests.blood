@@ -49,3 +49,25 @@ test "CLI GraphQL checks report counts only, including incomplete checks and inv
         assert !graph_path("notes.graphql.bak")
     }
 }
+
+test "the RPC index is count-only and explicit conversions do not echo private diagnostics" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("private.proto", r#"syntax="proto3";
+            package user.v1;
+            message Item { uint64 id = 1; }
+            service Vault { rpc Private(Item) returns (stream Item); }"#)?
+        let .Ok(counts) = check_rpc("private.proto", "PRIVATE") else { assert false; return }
+        assert counts.contains("\"matches\":1") && counts.contains("\"server_streaming\":1")
+        assert !counts.contains("user") && !counts.contains("Vault") && !counts.contains("Private")
+        let path = "/user.v1.Vault/Private"
+        std.sys.write_text("request.json", r#"{"id":"42"}"#)?
+        let .Ok(encoded) = convert_rpc("private.proto", path, .Request, "request.json", true, false) else { assert false; return }
+        assert encoded == "AAAAAAIIKg=="
+        std.sys.write_text("reply.b64", "$encoded\n")?
+        let decoded = convert_rpc("private.proto", path, .Response, "reply.b64", false, false)
+        assert decoded is .Ok(output) && output == r#"[{"id":"42"}]"#
+        std.sys.write_text("request.json", r#"{"id":"private"}"#)?
+        let invalid = convert_rpc("private.proto", path, .Request, "request.json", true, false)
+        assert invalid is .Err(reason) && !reason.contains("private")
+    }
+}

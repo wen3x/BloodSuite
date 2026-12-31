@@ -12,6 +12,7 @@ trap 'rm -rf -- "$stage"' EXIT
 dir="$stage/$name"
 mkdir -p "$dir/lib" "$dir/licenses/blood" "$dir/examples"
 install -m 644 examples/notes.yaml "$dir/examples/"
+install -m 644 examples/notes.proto "$dir/examples/"
 install -m 644 examples/{notes,notes-schema}.graphql "$dir/examples/"
 install -m 755 "$input" "$dir/bloodsuite"
 install -m 644 .local/lib/libwgpu_native.so "$dir/lib/"

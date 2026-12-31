@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Compare the CLI's actual gRPC body with independent protoc encodings."""
+import base64
+import json
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+from x11_support import APP, ROOT, require
+
+
+def frame(message):
+    return struct.pack('>BI', 0, len(message)) + message
+
+
+def exercise(directory):
+    examples = ROOT / 'examples' if APP.parent == ROOT / 'build' else APP.parent / 'examples'
+    schema = examples / 'notes.proto'
+    source = directory / 'private-input.json'
+    body = directory / 'private-input.b64'
+
+    def run(*args, status=0):
+        result = subprocess.run([APP, *args], capture_output=True, timeout=15)
+        require(result.returncode, status)
+        if status:
+            require(result.stdout, b'')
+            if not result.stderr or b'private' in result.stderr:
+                raise AssertionError('Expected a non-sensitive diagnostic on stderr')
+            return
+        require(result.stderr, b'')
+        return result.stdout.strip()
+
+    def reference(kind, text):
+        return subprocess.check_output(
+            ['protoc', '-I', str(examples), '--encode=notes.v1.' + kind, 'notes.proto'],
+            input=text.encode(), timeout=10)
+
+    def convert(route, side, value, expected, *flags):
+        source.write_text(json.dumps(value))
+        path = '/notes.v1.Notes/' + route
+        raw = run('--rpc-encode', schema, path, side, source, *flags)
+        require(base64.b64decode(raw, validate=True), expected)
+        body.write_bytes(base64.encodebytes(expected))
+        restored = run('--rpc-decode', schema, path, side, body, *flags)
+        require(json.loads(restored), value)
+
+    require(json.loads(run('--check-rpc', schema, 'watch')), {
+        'services': 1, 'methods': 5, 'messages': 4, 'enums': 1, 'matches': 1,
+        'unary': 2, 'server_streaming': 1, 'client_streaming': 1, 'bidirectional': 1
+    })
+    lookup = {'id': '42', 'includeLabels': True}
+    raw_lookup = reference('Lookup', 'id:42 include_labels:true')
+    convert('Find', 'request', lookup, frame(raw_lookup))
+    convert('Find', 'request', lookup, raw_lookup, '--bare')
+
+    new_note = {'title': 'Заметка', 'pinned': False, 'labels': ['WORK', 'HOME'], 'metadata': {'x': 'y'}}
+    note = {'id': '18446744073709551615', 'content': new_note, 'displayName': ''}
+    plain = 'title:"Заметка" pinned:false labels:WORK labels:HOME metadata {key:"x" value:"y"}'
+    raw_new = reference('NewNote', plain)
+    raw_note = reference('Note', 'id:18446744073709551615 content {' + plain + '} display_name:""')
+    convert('Find', 'response', note, frame(raw_note))
+    convert('Watch', 'response', [note, {}], frame(raw_note) + frame(b''))
+    convert('Import', 'request', [new_note, new_note], frame(raw_new) * 2)
+    convert('Sync', 'request', [note], frame(raw_note))
+    convert('Sync', 'response', [note], frame(raw_note))
+    print('Compared unary, bare and all three streaming shapes with protoc in both directions')
+
+    for malformed in (b'\1' + frame(raw_note)[1:], frame(raw_note)[:-1],
+                      frame(raw_note) + b'\0', frame(b'\x08\x80'), b'\0\xff\xff\xff\xff'):
+        body.write_bytes(base64.b64encode(malformed))
+        run('--rpc-decode', schema, '/notes.v1.Notes/Watch', 'response', body, status=1)
+    body.write_bytes(b'!invalid-base64')
+    run('--rpc-decode', schema, '/notes.v1.Notes/Find', 'request', body, status=1)
+    source.write_text('{"id":"private"}')
+    run('--rpc-encode', schema, '/notes.v1.Notes/Find', 'request', source, status=1)
+    run('--rpc-encode', schema, '/private', 'response', source, status=1)
+    run('--rpc-encode', schema, '/private', 'missing', source, status=2)
+    run('--check-rpc', schema, 'a', 'b', status=2)
+    run('--check-rpc', status=2)
+    run('--rpc-decode', status=2)
+    print('Rejected truncation, unsupported compression, invalid arguments and private values')
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory(prefix='bloodsuite-rpc-') as name:
+        exercise(Path(name))

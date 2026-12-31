@@ -21,7 +21,7 @@ jobs:
             ca-certificates curl git unzip patchelf clang-19 lld-19 libc6-dev libwayland-dev \
             libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libfreetype-dev \
             libharfbuzz-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers fonts-dejavu-core \
-            python3 xvfb xauth xdotool xclip
+            python3 xvfb xauth xdotool xclip protobuf-compiler
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -57,6 +57,7 @@ jobs:
           cd ..
           timeout 90 scripts/test-contract
           timeout 90 scripts/test-graphql
+          timeout 90 scripts/test-rpc
           timeout 90 scripts/test-graph-editor
           timeout 90 scripts/test-review
           timeout 90 scripts/test-proxy

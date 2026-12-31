@@ -1,0 +1,110 @@
+/// Commands only work on explicit local paths. The index is count-only.
+/// The two conversion commands intentionally emit the requested payload.
+namespace desktop
+
+fn load_rpc(path: str) -> Result<rpc.Schema, str> needs { std.sys.Fs } {
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded(path, rpc.MAX_DOCUMENT) else {
+        return .Err("Choose a readable proto3 file up to 512 KiB.")
+    }
+    let .Ok(text) = try std.text.from_utf8_slice(data.view_of()) else {
+        return .Err("Expected UTF-8 proto3 text.")
+    }
+    let parsed = try rpc.parse(text)
+    match move parsed {
+        .Ok(s) => .Ok(move s)
+        .Err(reason) => .Err(reason.message())
+    }
+}
+
+@derive(Copy, std.Json)
+struct RpcCounts {
+    services: u64
+    methods: u64
+    messages: u64
+    enums: u64
+    matches: u64
+    unary: u64 = 0
+    client_streaming: u64 = 0
+    server_streaming: u64 = 0
+    bidirectional: u64 = 0
+}
+
+fn check_rpc(path: str, query: str) -> Result<str, str> needs { std.sys.Fs } {
+    let schema = match load_rpc(path) {
+        .Err(reason) => return .Err(move reason)
+        .Ok(s) => move s
+    }
+    let ids = schema.select(query)
+    let counts = RpcCounts {
+        services: schema.services, methods: schema.methods.len(), messages: schema.messages.len()
+        enums: schema.enum_count(), matches: ids.len()
+    }
+    for method in schema.methods {
+        if method.client_stream && method.server_stream { counts.bidirectional += 1 }
+        else if method.client_stream { counts.client_streaming += 1 }
+        else if method.server_stream { counts.server_streaming += 1 }
+        else { counts.unary += 1 }
+    }
+    .Ok(std.json.encode(counts))
+}
+
+fn convert_rpc(schema_path: str, path: str, side: rpc.Side, input: str, encode: bool, bare: bool)
+    -> Result<str, str> needs { std.sys.Fs } {
+    let schema = match load_rpc(schema_path) {
+        .Err(reason) => return .Err(move reason)
+        .Ok(s) => move s
+    }
+    let .Some(id) = schema.find(path) else { return .Err("Unknown RPC method. Use /package.Service/Method.") }
+    let limit = if encode { rpc.MAX_MESSAGE } else { rpc.MAX_BASE64 }
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded(input, limit) else {
+        return .Err("Choose a readable local message file up to $limit bytes.")
+    }
+    let .Ok(text) = try std.text.from_utf8_slice(data.view_of()) else {
+        return .Err("Expected UTF-8 JSON or Base64.")
+    }
+    if encode {
+        let result = schema.to_base64(id, side, text, bare)
+        return match move result {
+            .Ok(output) => .Ok(move output)
+            .Err(reason) => .Err(reason.message())
+        }
+    }
+    let result = schema.from_base64(id, side, text, bare)
+    if result.error is .Some(reason) { return .Err(reason.message()) }
+    .Ok(move result.text)
+}
+
+priv fn rpc_output(move result: Result<str, str>) -> u8 needs { std.sys.Stdio } {
+    match move result {
+        .Err(reason) => {
+            std.sys.Stdio.eprintln(reason)
+            1
+        }
+        .Ok(text) => {
+            if (try std.sys.Stdio.write_out("$text\n")) is .Err(_) { return 1 }
+            0
+        }
+    }
+}
+
+fn rpc_cli(command: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let schema = std.sys.Env.arg(1) ?? ""
+    let path = std.sys.Env.arg(2) ?? ""
+    if command == "--check-rpc" {
+        if schema == "" || std.sys.Env.arg(3) is .Some(_) {
+            std.sys.Stdio.eprintln("Usage: bloodsuite --check-rpc FILE.proto [FILTER]")
+            return 2
+        }
+        return rpc_output(check_rpc(schema, path))
+    }
+    let direction = std.sys.Env.arg(3) ?? ""
+    let input = std.sys.Env.arg(4) ?? ""
+    let flag = std.sys.Env.arg(5) ?? ""
+    if schema == "" || path == "" || (direction != "request" && direction != "response") ||
+        input == "" || (flag != "" && flag != "--bare") || std.sys.Env.arg(6) is .Some(_) {
+        std.sys.Stdio.eprintln("Usage: bloodsuite $command FILE.proto METHOD request|response INPUT [--bare]")
+        return 2
+    }
+    let side = if direction == "request" { rpc.Side.Request } else { rpc.Side.Response }
+    rpc_output(convert_rpc(schema, path, side, input, command == "--rpc-encode", flag == "--bare"))
+}

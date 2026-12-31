@@ -1,0 +1,24 @@
+namespace rpc
+
+pub const MAX_BASE64: u64 = 90_000
+
+pub fn Schema.find(s: Schema, path: str) -> Option<u64> {
+    for i in 0..s.methods.len() { if s.methods[i].path == path { return .Some(i) } }
+    .None
+}
+
+pub fn Schema.to_base64(s: Schema, id: u64, side: Side, text: str, bare: bool) -> Result<str, Error> {
+    let encoded = if bare { s.encode_message(id, side, text) } else { s.encode_frames(id, side, text) }
+    if encoded.error is .Some(reason) { return .Err(reason) }
+    .Ok(std.enc.base64_str(encoded.bytes.view_of(), .Standard))
+}
+
+pub fn Schema.from_base64(s: Schema, id: u64, side: Side, text: str, bare: bool) -> Decoded {
+    if text.len > MAX_BASE64 { return Decoded { error: .Some(.Limit) } }
+    // Allow CRLF and LF wrapping from tools such as base64(1).
+    let single = std.text.replace(std.text.replace(text, "\n", ""), "\r", "")
+    let .Ok(bytes) = try std.enc.base64_decode_vec(single, .Standard) else {
+        return Decoded { error: .Some(.Base64) }
+    }
+    if bare { s.decode_message(id, side, bytes.view_of()) } else { s.decode_frames(id, side, bytes.view_of()) }
+}

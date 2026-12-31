@@ -60,6 +60,8 @@ The monotonic timer covers reading, decoding, indexing and the first pair of pre
 
 Run `scripts/test-streams` with Python 3, Xvfb, xauth, xdotool and xclip. This generates a temporary HAR containing a WebSocket conversation longer than the retention window, an SSE body in Base64 and a handshake without recorded messages. The test starts a fresh X server, exercises the native inspector, verifies the clipboard and returns to HTTP History at 820 × 560. It does not start a browser.
 
+Run `scripts/test-rpc` with Debian’s `protobuf-compiler` package to compare encoded bytes against `protoc` and decode independent wire fixtures in all four streaming modes. This dependency is only for interoperability tests.
+
 Run `scripts/test-graph-editor` for a native X11 walkthrough of local schema attachment, filtering, variable editing, validation and importing a recorded operation at the compact window size.
 
 Run `scripts/test-graphql` for the supplied SDL example pair, missing schema, mismatches and invalid input. When BLOODSUITE_TEST_APP points to an extracted archive, this test uses the packaged examples.
