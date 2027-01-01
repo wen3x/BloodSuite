@@ -1,0 +1,49 @@
+/// Version 2 omits absent optional columns. Version 1 included an explicit
+/// object for every timing and stream, even for an ordinary request with no
+/// timing information. An optional field accepts the original object too.
+namespace project
+
+@derive(std.Json)
+struct Record {
+    request: wire.Request
+    response: wire.Response
+    duration_ms: f64
+    @std.Json(omit_empty: true) started: Option<str>
+    @std.Json(omit_empty: true) timings: Option<wire.Timings>
+    @std.Json(omit_empty: true) connection: Option<str>
+    @std.Json(omit_empty: true) stream_id: Option<u64>
+    @std.Json(omit_empty: true) events: Option<events.Capture>
+}
+
+priv fn missing(t: wire.Timings) -> bool {
+    t.blocked == -1.0 && t.dns == -1.0 && t.connect == -1.0 && t.tls == -1.0
+        && t.send == -1.0 && t.wait == -1.0 && t.receive == -1.0
+}
+
+priv fn plain(c: events.Capture) -> bool {
+    c.kind == .Plain && c.issue == .None && !c.incomplete && c.skipped == 0
+        && c.evicted == 0 && c.items.len() == 0
+}
+
+fn Record.capture(r: wire.Exchange) -> Record {
+    Record {
+        request: r.request.clone(), response: r.response.clone(), duration_ms: r.duration_ms
+        started: if r.started == "" { .None } else { .Some(r.started.clone()) }
+        connection: if r.connection == "" { .None } else { .Some(r.connection.clone()) }
+        timings: if missing(r.timings) { .None } else { .Some(r.timings) }
+        stream_id: r.stream_id
+        events: if plain(r.events) { .None } else { .Some(r.events.clone()) }
+    }
+}
+
+fn Record.into_exchange(move r: Record) -> wire.Exchange {
+    let capture = match move r.events {
+        .Some(stream) => move stream
+        .None => events.Capture {}
+    }
+    wire.Exchange {
+        request: move r.request, response: move r.response, duration_ms: r.duration_ms
+        started: move r.started ?? "", connection: move r.connection ?? ""
+        timings: r.timings ?? wire.Timings {}, stream_id: r.stream_id, events: move capture
+    }
+}

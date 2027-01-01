@@ -3,7 +3,15 @@
 /// Treat every field as untrusted even when the checksum matches.
 namespace project
 
-pub fn magic() -> str { "BLOODSUITE-PROJECT 1" }
+pub fn magic() -> str { "BLOODSUITE-PROJECT 2" }
+
+pub fn version(header: str) -> Option<u64> {
+    match header {
+        "BLOODSUITE-PROJECT 1" => .Some(1)
+        "BLOODSUITE-PROJECT 2" => .Some(2)
+        _ => .None
+    }
+}
 
 struct Writer {
     length: u64 = 0
@@ -44,13 +52,18 @@ pub fn Snapshot.write(s: Snapshot, emit: |str| -> bool, checkpoint: |u64| -> boo
     if !emit(w.block) { fail .Output }
 }
 
-priv fn line(data: [u8], mut offset: u64, limit: u64) -> str fails { Error } {
+priv fn bounds(data: [u8], mut offset: u64, limit: u64) -> (u64, u64) fails { Error } {
     if offset >= data.len { fail .Invalid }
     let start = offset
     let end = std.bytes.find_byte(data, start, data.len, 10)
     if end == data.len || end == start { fail .Invalid }
     if end - start > limit { fail .Limits }
     offset = end + 1
+    (start, end)
+}
+
+priv fn line(data: [u8], mut offset: u64, limit: u64) -> str fails { Error } {
+    let (start, end) = bounds(data, mut offset, limit)?
     let .Ok(text) = try std.text.from_utf8_slice(data[start..end]) else { fail .Invalid }
     move text
 }
@@ -59,7 +72,7 @@ pub fn read(data: [u8], checkpoint: |u64| -> bool) -> Restored fails { Error } {
     if data.len > MAX_BYTES { fail .Limits }
     if !checkpoint(0) { fail .Cancelled }
     let at = 0u64
-    if line(data, mut at, 64)? != magic() { fail .Version }
+    let .Some(format) = version(line(data, mut at, 64)?) else { fail .Version }
     let manifest = line(data, mut at, MAX_MANIFEST)?
     let .Ok(info) = try std.json.decode<Manifest>(manifest) else { fail .Invalid }
     info.validate()?
@@ -72,10 +85,11 @@ pub fn read(data: [u8], checkpoint: |u64| -> bool) -> Restored fails { Error } {
     let budget = Budget {}
     for i in 0..info.records {
         if i % 128 == 0 && !checkpoint(i) { fail .Cancelled }
-        let text = line(data, mut at, MAX_ENTRY)?
-        let .Ok(entry) = try std.json.decode<Entry>(text) else { fail .Invalid }
+        let (start, end) = bounds(data, mut at, MAX_ENTRY)?
+        if !std.bytes.is_valid_utf8_range(data, start, end) { fail .Invalid }
+        let .Ok(entry) = try std.json.decode_bytes<Entry>(data[start..end]) else { fail .Invalid }
         budget.consume(entry)?
-        let row = history.Row.from_record(move entry.record)
+        let row = history.Row.from_record(entry.record.into_exchange())
         row.note = move entry.note
         row.original = move entry.original
         row.marked = entry.marked
@@ -85,5 +99,5 @@ pub fn read(data: [u8], checkpoint: |u64| -> bool) -> Restored fails { Error } {
     let footer = line(data, mut at, 64)?
     if footer != "END $checksum" || at != data.len { fail .Integrity }
     if !checkpoint(info.records) { fail .Cancelled }
-    Restored { state: move info.view_state, rows: move rows, deck: move deck }
+    Restored { version: format, state: move info.view_state, rows: move rows, deck: move deck }
 }

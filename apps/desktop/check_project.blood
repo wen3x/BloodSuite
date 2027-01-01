@@ -4,7 +4,7 @@ namespace desktop
 
 @derive(std.Json)
 struct ProjectReport {
-    version: u64 = 1
+    version: u64
     entries: u64
     matches: u64
     selected: u64
@@ -26,7 +26,7 @@ fn check_project(path: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Cloc
     }
     let a = data.archive
     let report = ProjectReport {
-        entries: a.rows.len(), matches: a.ids.len()
+        version: data.version, entries: a.rows.len(), matches: a.ids.len()
         selected: if a.selected is .Some(id) { id + 1 } else { 0u64 }
         collections: a.groups.items.len(), memberships: a.groups.total()
         tabs: data.deck.tabs.len(), load_us: std.sys.Clock.now().saturating_sub(start) / 1000

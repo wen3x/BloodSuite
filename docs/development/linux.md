@@ -64,7 +64,14 @@ Run `scripts/test-streams` with Python 3, Xvfb, xauth, xdotool and xclip. This g
 
 Run `scripts/test-project` to verify versioned snapshots, mode 0600 under a permissive umask, refusal to follow links or overwrite existing CLI output, corrupt input and counts-only reports. `scripts/test-project --large` repeats the test on 100,000 synthetic rows. Run `scripts/test-project-editor` to save a filtered collection, a marked and annotated request and two tabs in X11, remove the source HAR, start a new process and verify restoration and a confirmed overwrite. Set `BLOODSUITE_PROJECT_LARGE=1` for the same X11 test on 100,000 rows.
 
-In one local Debian 13 development run, the 100,000-row CLI fixture produced a 66,889,155-byte file. Import and save took 4.909 seconds and a fresh process reopened it in 3.551 seconds. Peak child RSS was 207,596 KiB. These values depend on machine and build. The separate large X11 test included an additional save with the collection and three Repeater revisions.
+On Debian 13 x86-64, a development build imported the same 100,000-row `large.har` fixture with both formats. Five fresh processes per build ran `--check-project` in alternating first/second order. The table measures in-process load and index time (`load_us`) with a warm filesystem cache. It excludes UI startup. Timing depends on the machine, build and capture shape.
+
+| Project format | Bytes | Five loads in seconds | Median |
+| --- | ---: | --- | ---: |
+| 1 | 66,889,154 | 3.116, 3.137, 4.411, 3.432, 4.018 | 3.432 s |
+| 2 | 42,489,154 | 1.987, 2.776, 2.731, 2.798, 2.239 | 2.731 s |
+
+The version 2 reader also reopened the earlier 100,000-row version 1 file. The separate large X11 test included an additional save with the collection and three Repeater revisions.
 
 Run `scripts/test-collections` to check grouping, filtered bulk additions, duplicate handling, selection and deletion under Xvfb at 820 × 560.
 

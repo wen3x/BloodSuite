@@ -77,7 +77,7 @@ test "a damaged, truncated or unsupported project cannot return partial data" {
     let rows = [example(1)]
     let s = capture(View { name: "Test" }, rows, repeater.Deck {})?
     let text = encode(s)?
-    let newer = std.text.replace(text, magic(), "BLOODSUITE-PROJECT 2")
+    let newer = std.text.replace(text, magic(), "BLOODSUITE-PROJECT 3")
     assert (try read(newer, |_| { true })) is .Err(.Version)
     assert (try read(std.text.replace(text, "Test", "test"), |_| { true })) is .Err(.Integrity)
     assert (try read("${text}leftover", |_| { true })) is .Err(.Integrity)
@@ -102,4 +102,35 @@ test "cancellation, chunked output and oversized metadata" {
     rows[0].note = std.text.repeat("A", MAX_NOTE + 1)
     let large = capture(View { name: "Sample" }, rows, repeater.Deck {})?
     assert (try encode(large)) is .Err(.Note)
+}
+
+test "reopen the explicit timing and event objects written by version one" {
+    let legacy = r#"BLOODSUITE-PROJECT 1
+{"view_state":{"name":"large.har","query":"","order":{"column":"Number","descending":false},"filter":"All","selected":0,"groups":{"items":[],"active":null},"repeater_open":false},"records":1}
+{"tabs":[],"active":0,"last_id":0}
+{"record":{"request":{"method":"GET","url":"https://example.test/one","protocol":"h2","headers":[],"body":{"mime":"","content":null,"encoding":""}},"response":{"source":"Recorded","status":200,"reason":"","protocol":"h2","headers":[],"body":{"mime":"application/json","content":"{}","encoding":""}},"duration_ms":2.5,"started":"","timings":{"blocked":-1.0,"dns":-1.0,"connect":-1.0,"tls":-1.0,"send":-1.0,"wait":-1.0,"receive":-1.0},"connection":"","stream_id":null,"events":{"issue":"None","kind":"Plain","items":[],"evicted":0,"skipped":0,"incomplete":false}},"marked":true,"note":"original","original":""}
+"#
+    let text = "${legacy}END ${std.hash.crc32(legacy)}\n"
+    let restored = read(text, |_| { true })?
+    assert restored.version == 1 && restored.rows.len() == 1 && restored.rows[0].record.timings.tls == -1.0
+    assert restored.rows[0].marked && restored.rows[0].note == "original" && restored.rows[0].protocol == .Http2
+    let updated = encode(capture(move restored.state, restored.rows, restored.deck)?)?
+    assert !updated.contains("\"timings\"") && !updated.contains("\"events\"") && updated.len < text.len
+    let back = read(updated, |_| { true })?
+    assert back.version == 2 && back.rows[0].record.events.kind == .Plain && back.rows[0].marked
+}
+
+test "sparse rows retain explicit zeros, incomplete streams and empty binary bodies" {
+    let rows = [example(1)]
+    rows[0].record.timings.tls = 0.0
+    rows[0].record.connection = "session"
+    rows[0].record.started = "2026-01-01"
+    rows[0].record.events.incomplete = true
+    rows[0].record.events.issue = .Missing
+    rows[0].record.request.body = wire.Body { encoding: "base64", content: .Some("") }
+    let bytes = encode(capture(View { name: "test" }, rows, repeater.Deck {})?)?
+    let back = read(bytes, |_| { true })?
+    let r = back.rows[0].record
+    assert r.timings.tls == 0.0 && r.connection == "session" && r.started == "2026-01-01"
+    assert r.events.incomplete && r.events.issue == .Missing && r.request.body.content == .Some("")
 }

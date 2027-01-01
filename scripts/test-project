@@ -42,7 +42,7 @@ def exercise(directory, count):
     summary = execute('--check-project', target)
     loaded = time.monotonic()
     require(summary.pop('load_us') > 0, True)
-    require(summary, {'version': 1, 'entries': count, 'matches': count, 'selected': 1,
+    require(summary, {'version': 2, 'entries': count, 'matches': count, 'selected': 1,
                       'marked': 0, 'notes': 0, 'collections': 0, 'memberships': 0, 'tabs': 0, 'revisions': 0})
     peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     print(f'{count} records, {target.stat().st_size} bytes, import and save {saved-start:.3f}s, '

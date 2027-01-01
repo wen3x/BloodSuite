@@ -1,6 +1,7 @@
 namespace desktop
 
 struct OpenedProject {
+    version: u64
     archive: Archive
     deck: repeater.Deck
     repeat: bool
@@ -30,7 +31,7 @@ fn open_project(path: str, checkpoint: |u64| -> bool) -> Result<OpenedProject, s
             }
             a.refresh()
             if !checkpoint(a.rows.len()) { return .Err(project.Error.Cancelled.message()) }
-            .Ok(OpenedProject { archive: move a, deck: move data.deck, repeat: v.repeater_open })
+            .Ok(OpenedProject { version: data.version, archive: move a, deck: move data.deck, repeat: v.repeater_open })
         }
     }
 }

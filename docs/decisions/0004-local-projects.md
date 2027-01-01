@@ -10,13 +10,15 @@ This stores the application's projection of a HAR, including retained stream mes
 
 ## File layout
 
-Every line ends with LF. In order, the file contains the following data.
+The writer uses version 2. The reader accepts versions 1 and 2. Every line ends with LF. In order, the file contains the following data.
 
-1. The ASCII identifier `BLOODSUITE-PROJECT 1`.
+1. The ASCII identifier `BLOODSUITE-PROJECT 2` for new projects.
 2. One UTF-8 JSON manifest with the record count and view state.
 3. One JSON object containing the deck of tabs.
 4. One JSON object for each retained record, in original order.
 5. The word `END`, one space, a decimal CRC-32 of all preceding bytes including the last LF, and a final LF.
+
+Version 1 wrote all columns, even unavailable timing phases and empty event metadata. Version 2 omits absent timing, stream, start time and connection columns. A zero-duration phase remains significant. An empty stream with an issue, a skipped message or an incomplete tail also remains significant. Opening an older project does not write to it. An explicit save updates it to version 2.
 
 The checksum detects incomplete copies and accidental changes. It provides no authenticity. The decoder always validates field bounds, indices, ordering, counters, stock and sizes. An unknown version, extra content, an invalid late record or a mismatched checksum prevents publication of the entire project. Any breaking change to the serialized projection requires a separate version and an explicit reader for previous versions.
 

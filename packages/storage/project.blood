@@ -48,10 +48,10 @@ pub fn destination(path: str) -> Result<Destination, str> needs { std.sys.Fs } {
 priv fn recognized(path: str) -> bool needs { std.sys.Fs } {
     let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(path, project.MAX_BYTES) else { return false }
     let bytes = data.view_of()
-    let prefix = "${project.magic()}\n"
-    if bytes.len < prefix.len { return false }
-    let .Ok(text) = try std.text.from_utf8_slice(bytes[..prefix.len]) else { return false }
-    text == prefix
+    let n = std.bytes.find_byte(bytes, 0, bytes.len, 10)
+    if n > 64 || n == bytes.len { return false }
+    let .Ok(text) = try std.text.from_utf8_slice(bytes[..n]) else { return false }
+    project.version(text) is .Some(_)
 }
 
 @derive(Copy, Eq)

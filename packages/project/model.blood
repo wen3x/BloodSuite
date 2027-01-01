@@ -45,7 +45,7 @@ struct Manifest {
 
 @derive(std.Json)
 struct Entry {
-    record: wire.Exchange
+    record: Record
     marked: bool
     note: str
     original: str
@@ -58,6 +58,7 @@ pub struct Snapshot {
 }
 
 pub struct Restored {
+    version: u64
     state: View
     rows: Vec<history.Row>
     deck: repeater.Deck
@@ -87,13 +88,14 @@ fn Budget.consume(mut b: Budget, entry: Entry) fails { Error } {
     let h = r.request.headers.len() + r.response.headers.len()
     if h > b.headers { fail .Limits }
     b.headers -= h
-    let events_count = r.events.items.len()
+    let .Some(stream) = r.events else { return }
+    let events_count = stream.items.len()
     if events_count > b.messages || events_count > events.MAX_MESSAGES { fail .Limits }
-    if events_count != 0 && r.events.kind == .Plain { fail .Invalid }
+    if events_count != 0 && stream.kind == .Plain { fail .Invalid }
     b.messages -= events_count
     let retained = 0u64
     let last = 0u64
-    for item in r.events.items {
+    for item in stream.items {
         if item.number <= last { fail .Invalid }
         last = item.number
         if item.data.len > events.MAX_PAYLOAD || item.name.len > events.MAX_LABEL || item.id.len > events.MAX_LABEL { fail .Limits }
@@ -112,7 +114,7 @@ pub fn capture(move state: View, rows: [history.Row], deck: repeater.Deck) -> Sn
     let .Ok(saved) = try deck.snapshot() else { fail .Draft }
     let entries = Vec.with_capacity<Entry>(rows.len)
     for r in rows {
-        entries.push(Entry { record: r.record.clone(), marked: r.marked, note: r.note.clone(), original: r.original.clone() })
+        entries.push(Entry { record: Record.capture(r.record), marked: r.marked, note: r.note.clone(), original: r.original.clone() })
     }
     Snapshot { manifest: move manifest, deck: move saved, entries: move entries }
 }

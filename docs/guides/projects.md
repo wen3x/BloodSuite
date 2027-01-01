@@ -27,7 +27,7 @@ A saved project is independent of the source HAR. Opening it replaces the previo
 
 Finish or cancel any pending Repeater send before saving. Save captures the log as it was at the time you submitted the form. Later arrivals are available in the live history. Saving and loading run on a worker with progress and cooperative cancellation. If a replacement fails before publication, the previous file stays in place. A separate warning reports a directory sync failure after replacement.
 
-The file limit is 192 MiB. A project can contain up to 100,000 rows, 32 collections, 12 Repeater tabs and 32 revisions per tab. Read the [format and limits](../decisions/0004-local-projects.md) for precise budgets.
+BloodSuite reads both versions of the project format. Saving writes version 2. Use a new path to keep a version 1 file for an older build. The file limit is 192 MiB. A project can contain up to 100,000 rows, 32 collections, 12 Repeater tabs and 32 revisions per tab. Read the [format and limits](../decisions/0004-local-projects.md) for precise budgets.
 
 ## Terminal commands
 
