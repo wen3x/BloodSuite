@@ -1,0 +1,69 @@
+namespace desktop
+
+priv fn collection_record(n: u64) -> wire.Exchange {
+    wire.Exchange {
+        request: wire.Request { method: "GET", url: "http://localhost/notes/$n?private" }
+        response: wire.Response { status: 200 }
+    }
+}
+
+test "collection operations preserve requests and annotations and require confirmation for deletion" {
+    let a = Archive.from_log("Recorded", [collection_record(1), collection_record(2), collection_record(3)])
+    let s = State { page: .History, archive: move a }
+    s.archive.focus_row(1)
+    s.archive.mark()
+    s.archive.rows[1].note = "Check on Friday"
+    let cmds = ui.Cmds.new<Msg>()
+    s.group_action(.Open, mut cmds)
+    s.group_action(.Input("Review"), mut cmds)
+    s.group_action(.Save, mut cmds)
+    assert s.archive.groups.items[0].members == [1u64]
+    s.group_action(.Show(.Some(0)), mut cmds)
+    assert s.group_editor is .None && s.archive.ids == [1u64] && s.archive.selected == .Some(1)
+    s.group_action(.Open, mut cmds)
+    s.group_action(.Toggle(0), mut cmds)
+    assert s.archive.ids.len() == 0 && s.archive.selected is .None
+    s.group_action(.Toggle(0), mut cmds)
+    assert s.archive.ids == [1u64] && s.archive.selected == .Some(1)
+    s.group_action(.Delete(0), mut cmds)
+    s.group_action(.Rename(0), mut cmds)
+    s.group_action(.Input("Ready"), mut cmds)
+    s.group_action(.Save, mut cmds)
+    s.group_action(.Delete(0), mut cmds)
+    assert s.archive.groups.items[0].name == "Ready"
+    s.group_action(.Delete(0), mut cmds)
+    assert s.archive.groups.items.len() == 0 && s.archive.groups.active is .None
+    assert s.archive.ids == [0u64, 1u64, 2u64] && s.archive.selected == .Some(1)
+    assert s.archive.rows[1].marked && s.archive.rows[1].note == "Check on Friday"
+}
+
+test "bulk additions use the matched snapshot, skip later traffic and adjust for live eviction" {
+    let s = State { page: .History, showing_lab: true }
+    s.archive.name = "Local traffic"
+    for i in 0..LAB_HISTORY_LIMIT {
+        s.archive.rows.push(history.Row.from_record(collection_record(i)))
+    }
+    s.archive.rows[0].marked = true
+    s.archive.rows[3].marked = true
+    s.archive.rows[7].marked = true
+    s.archive.filter = .Marked
+    s.archive.refresh()
+    s.archive.focus_row(1)
+    let cmds = ui.Cmds.new<Msg>()
+    s.group_action(.Open, mut cmds)
+    s.group_action(.Input("Selected"), mut cmds)
+    s.group_action(.Save, mut cmds)
+    s.save_exchange(collection_record(1000), "")
+    assert s.archive.groups.items[0].members == [2u64]
+    assert s.group_editor is .Some(e) && e.selected == .Some(2) && e.matches == [2u64, 6u64]
+    s.group_action(.AddMatches(0), mut cmds)
+    s.group_action(.Show(.Some(0)), mut cmds)
+    assert s.archive.ids == [2u64, 6u64] && s.archive.filter == .All
+    assert s.archive.rows[2].route.path == "/notes/3" && !s.archive.request_text.contains("private")
+    s.group_action(.Open, mut cmds)
+    s.group_action(.Show(.None), mut cmds)
+    assert s.archive.ids.len() == LAB_HISTORY_LIMIT
+    s.group_action(.Open, mut cmds)
+    s.go(.Home)
+    assert s.group_editor is .None
+}

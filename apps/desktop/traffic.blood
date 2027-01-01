@@ -7,6 +7,7 @@ const LAB_HISTORY_LIMIT: u64 = 1000
 fn State.show_lab(mut s: State, show: bool) {
     if show != s.showing_lab {
         s.review = .None
+        s.group_editor = .None
         std.mem.swap(mut s.archive, mut s.alternate)
         s.showing_lab = show
     }
@@ -23,12 +24,17 @@ fn State.save_exchange(mut s: State, move exchange: wire.Exchange, move original
             s.confirm_copy = .None
             s.confirm_graph = .None
             s.confirm_rpc = .None
+            if s.group_editor.take() is .Some(e) {
+                e.evict_first()
+                s.group_editor = .Some(move e)
+            }
             if reading && s.archive.selected == .Some(0) {
                 s.review = .None
                 s.notice = "The selected exchange left the local log"
             }
         }
-        s.archive.record_lab(move row, reading)
+        let hold = reading || s.group_editor is .Some(_)
+        s.archive.record_lab(move row, hold)
     } else { s.alternate.record_lab(move row) }
 }
 
@@ -36,6 +42,7 @@ fn Archive.record_lab(mut a: Archive, move row: history.Row, hold: bool = false)
     a.name = "Local traffic"
     if a.rows.len() >= LAB_HISTORY_LIMIT {
         let .Ok(_) = try a.rows.remove(0) else { return }
+        a.groups.evict_first()
         if a.selected is .Some(id) {
             a.selected = if id == 0 { .None } else { .Some(id - 1) }
         }

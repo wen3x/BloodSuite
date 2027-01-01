@@ -1,0 +1,89 @@
+namespace desktop
+
+fn collection_bar(mut v: ui.View<Msg>, p: Palette, s: State) {
+    let groups = s.archive.groups
+    if groups.active is .Some(i) && i < groups.items.len() {
+        let title = cell_text(groups.items[i].name, if v.width() < 980.0 { 110.0 } else { 166.0 })
+        button(mut v, "collection", title, p, .Active, .Group(.Open))
+    } else {
+        button(mut v, "collection", "Collections", p, .Normal, .Group(.Open))
+    }
+}
+
+priv fn collection_item(mut v: ui.View<Msg>, p: Palette, e: GroupEditor, groups: history.Collections, i: u64) {
+    let item = groups.items[i]
+    let active = groups.active == .Some(i)
+    let editing = e.rename == .Some(i)
+    let deleting = e.deleting == .Some(i)
+    let style = surface(mut v, if active || editing || deleting { p.tint } else { p.surface })
+    let width = v.width()
+    v.row_ix(i, ui.Box { h: .Fixed(72.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0), gap: 8.0, style }) { mut v =>
+        v.col("summary", ui.Box { gap: 5.0, w: .Fill }) { mut v =>
+            label(mut v, "name", cell_text(item.name, width - 580.0), p.text, 15.0, ui.FACE_SEMIBOLD)
+            let n = item.members.len()
+            let count = if n == 1 { "1 request" } else { "$n requests" }
+            label(mut v, "count", if active { "$count   /   Current" } else { count.clone() }, if active { p.accent } else { p.dim }, 12.0, ui.FACE_MEDIUM)
+        }
+        if e.selected is .Some(id) {
+            let present = item.contains(id)
+            let title = if present { "Remove #${id + 1}" } else { "Add #${id + 1}" }
+            button(mut v, "toggle", title, p, if present { .Muted } else { .Normal }, .Group(.Toggle(i)))
+        }
+        if e.matches.len() > 1 { button(mut v, "matches", "Add matches", p, .Normal, .Group(.AddMatches(i))) }
+        button(mut v, "rename", "Rename", p, .Muted, .Group(.Rename(i)))
+        button(mut v, "delete", if deleting { "Confirm" } else { "Delete" }, p, if deleting { .Primary } else { .Muted }, .Group(.Delete(i)))
+        button(mut v, "open", "Open", p, .Normal, .Group(.Show(.Some(i))))
+    }
+}
+
+fn collections_view(s: State, e: GroupEditor, mut v: ui.View<Msg>, p: Palette) {
+    let a = s.archive
+    let width = v.width()
+    let ctrl = ui.Mods { cmd: true }
+    let editing = e.rename is .Some(_)
+    v.key(.Char { ch: 108 }, ctrl, .Group(.Close))
+    v.key(.Escape, ui.Mods {}, if editing { .Group(.CancelRename) } else { .Group(.Close) })
+    v.col("collections", ui.Box { h: .Fill, pad: ui.Insets.xy(20.0, 14.0), gap: 12.0 }) { mut v =>
+        v.row("header", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            label(mut v, "title", "Collections", p.text, 21.0, ui.FACE_SEMIBOLD)
+            label(mut v, "count", "${a.groups.items.len()} / ${history.MAX_COLLECTIONS}", p.dim, 13.0, ui.FACE_MONO)
+            v.space()
+            button(mut v, "all", "All history   ${a.rows.len()}", p, .Normal, .Group(.Show(.None)))
+            button(mut v, "back", "Back   Esc", p, .Muted, .Group(.Close))
+        }
+        rule(mut v, "bar", p)
+        v.row("context", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            if e.selected is .Some(id) && id < a.rows.len() {
+                let row = a.rows[id]
+                label(mut v, "id", "#${id+1}", p.dim, 13.0, ui.FACE_MONO)
+                label(mut v, "method", cell_text(row.record.request.method, 86.0), p.green, 13.0, ui.FACE_SEMIBOLD)
+                label(mut v, "path", cell_text(row.route.path, width - 408.0), p.text, 13.0, ui.FACE_MONO)
+            } else { label(mut v, "none", "No request selected", p.dim, 13.0, ui.FACE_REGULAR) }
+            v.space()
+            label(mut v, "size", "${e.matches.len()} matched", p.dim, 13.0, ui.FACE_MEDIUM)
+        }
+        v.row("actions", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            field(mut v, "name", "Collection name", e.name, p, |move text| { Msg.Group(.Input(move text)) })
+            v.on_key(.Enter, ui.Mods {}, .Group(.Save))
+            if editing {
+                button(mut v, "cancel", "Cancel", p, .Muted, .Group(.CancelRename))
+                button(mut v, "save", "Save name", p, .Primary, .Group(.Save))
+            } else {
+                let title = if e.selected is .Some(id) { "Create with #${id + 1}" } else { "Create" }
+                button(mut v, "create", title, p, .Primary, .Group(.Save))
+            }
+        }
+        let hint = if e.feedback != "" { e.feedback.clone() } else { "Add matches includes only requests that matched when this list opened." }
+        label(mut v, "hint", cell_text(hint, width - 54.0), if e.deleting is .Some(_) { p.amber } else { p.dim }, 13.0, ui.FACE_MEDIUM)
+        if a.groups.items.len() == 0 {
+            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+                label(mut v, "main", "Keep related requests together", p.text, 20.0, ui.FACE_SEMIBOLD)
+                label(mut v, "info", "Enter a name above to start a collection in this history.", p.dim, 14.0, ui.FACE_REGULAR)
+            }
+        } else {
+            v.scroll("items", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                for i in 0..a.groups.items.len() { collection_item(mut v, p, e, a.groups, i) }
+            }
+        }
+    }
+}

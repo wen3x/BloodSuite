@@ -14,6 +14,8 @@ After building, run `build/bloodsuite --demo` for a synthetic Store API session 
 
 Filter and sort the history, mark a record or add a temporary note, then switch between raw, formatted, headers and hexadecimal previews. Use **Ctrl+F** to filter, **Esc** to leave the field and **Ctrl+M** to toggle a mark. Arrow keys, Home, End and Page Up/Down navigate the filtered list. Scroll without changing the selection and click its number to return. **Ctrl+1**, **Ctrl+2** and **Ctrl+3** open Home, History and Decoder. The decoder handles UTF-8 text with Base64, hexadecimal or percent encoding. Sessions and notes are in memory. A successful import replaces the current log. Imports opened from the file browser run in the background. **Cancel import** keeps the path for another attempt. **Esc** returns to the previous tool. Errors and cancellations preserve the existing log. Files passed at launch load before the window opens.
 
+Press **Ctrl+L** in History to [organize requests into collections](docs/guides/collections.md). Add the current request or all filtered matches, then open a collection to search inside it.
+
 Use **Ctrl+I** in History for [connection details and timing](docs/guides/http-details.md). Sort by **Protocol**, search for `h2` to find HTTP/2 exchanges, or inspect individual phases and pseudo-headers.
 
 For [WebSocket messages and server-sent events](docs/guides/streams.md), press **Ctrl+6**. Switch conversations with **Ctrl+Page Up** and **Ctrl+Page Down**, search their contents and inspect binary frames in Hex. The demo includes one conversation of each type.

@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Exercise collections, search and stable selection on an isolated X11 display."""
+from x11_support import application, isolate, require
+
+
+def exercise(window):
+    def request(y):
+        return window.copy(370, y).splitlines()[0]
+
+    window.resize(820, 560)
+    window.key('ctrl+l')
+    window.type_text('My selection')
+    window.key('Return')
+    window.click(754, 267)
+    require(request(243), 'POST /api/v1/cart/items h2')
+    window.key('ctrl+l')
+    window.click(645, 86)
+    window.key('ctrl+f')
+    window.type_text('cart')
+    window.key('Escape')
+    window.key('ctrl+l')
+    window.click(520, 265)
+    window.click(520, 265)
+    window.click(620, 265)
+    window.key('ctrl+a')
+    window.type_text('Cart')
+    window.key('Return')
+    window.click(753, 266)
+    window.key('End')
+    require(request(357), 'GET /api/v1/cart HTTP/1.1')
+    window.key('Home')
+    require(request(357), 'POST /api/v1/cart/items h2')
+    print('Checked individual and bulk additions, rename, duplicate handling and selection')
+
+    window.key('ctrl+l')
+    window.click(420, 267)
+    window.click(753, 266)
+    require(request(328), 'PATCH /api/v1/cart/items/914 HTTP/1.1')
+    window.key('ctrl+l')
+    window.click(690, 267)
+    window.click(753, 266)
+    require(request(328), 'PATCH /api/v1/cart/items/914 HTTP/1.1')
+    window.key('ctrl+l')
+    window.click(690, 267)
+    window.click(690, 267)
+    window.click(754, 84)
+    window.key('Home')
+    require(request(357), 'GET /api/v1/catalog HTTP/1.1')
+    print('Checked removal, confirmation and return to all original requests')
+
+
+if __name__ == '__main__':
+    isolate(__file__)
+    with application('--demo') as app:
+        exercise(app)

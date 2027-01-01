@@ -1,0 +1,134 @@
+/// Keep a snapshot of the selection and matched IDs while the collection
+/// list is open. Later arrivals do not silently enter a bulk addition.
+namespace desktop
+
+struct GroupEditor {
+    name: str = ""
+    selected: Option<u64> = .None
+    matches: Vec<u64> = []
+    rename: Option<u64> = .None
+    deleting: Option<u64> = .None
+    feedback: str = ""
+}
+
+enum GroupAction {
+    Open
+    Close
+    Input(str)
+    Save
+    Rename(u64)
+    CancelRename
+    Toggle(u64)
+    AddMatches(u64)
+    Show(Option<u64>)
+    Delete(u64)
+}
+
+fn GroupEditor.evict_first(mut e: GroupEditor) {
+    if e.selected is .Some(id) { e.selected = if id == 0 { .None } else { .Some(id - 1) } }
+    e.matches.retain(|id| { id != 0 })
+    for i in 0..e.matches.len() { e.matches[i] -= 1 }
+}
+
+priv fn focus_collection(mut cmds: ui.Cmds<Msg>) {
+    cmds.focus(ui.key("workspace").child("collections").child("actions").child("name"))
+}
+
+priv fn GroupEditor.end_rename(mut e: GroupEditor) {
+    e.rename = .None
+    e.name = ""
+}
+
+priv fn GroupEditor.save(mut e: GroupEditor, mut a: Archive) fails { history.CollectionError } {
+    if e.rename is .Some(i) {
+        a.groups.rename(i, e.name)?
+        e.feedback = "Collection renamed"
+    } else {
+        if e.selected is .Some(_) && a.groups.total() >= history.MAX_MEMBERSHIPS { fail .Capacity }
+        let i = a.groups.create(e.name)?
+        e.feedback = "Collection created"
+        if e.selected is .Some(id) && id < a.rows.len() {
+            let ids: Vec<u64> = [id]
+            let _ = a.groups.add(i, ids, a.rows.len())?
+            e.feedback = "Collection created with request #${id + 1}"
+        }
+    }
+    e.end_rename()
+}
+
+priv fn GroupEditor.toggle(mut e: GroupEditor, mut a: Archive, i: u64) fails { history.CollectionError } {
+    let .Some(id) = e.selected else { fail .Invalid }
+    if i >= a.groups.items.len() || id >= a.rows.len() { fail .Invalid }
+    if a.groups.items[i].contains(id) {
+        a.groups.remove_member(i, id)
+        e.feedback = "Removed #${id + 1} from this collection"
+    } else {
+        let ids: Vec<u64> = [id]
+        let _ = a.groups.add(i, ids, a.rows.len())?
+        e.feedback = "Added #${id + 1} to this collection"
+    }
+    if a.groups.active == .Some(i) { a.refresh() }
+}
+
+priv fn GroupEditor.change(mut e: GroupEditor, mut a: Archive, move action: GroupAction,
+    mut cmds: ui.Cmds<Msg>) fails { history.CollectionError } {
+    let prior = e.deleting
+    e.deleting = .None
+    e.feedback = ""
+    match move action {
+        .Input(text) => e.name = move text
+        .Save => e.save(mut a)?
+        .CancelRename => e.end_rename()
+        .Rename(i) => {
+            if i >= a.groups.items.len() { fail .Invalid }
+            e.rename = .Some(i)
+            e.name = a.groups.items[i].name.clone()
+            focus_collection(mut cmds)
+        }
+        .Toggle(i) => e.toggle(mut a, i)?
+        .AddMatches(i) => {
+            let n = a.groups.add(i, e.matches, a.rows.len())?
+            e.feedback = if n == 1 { "Added one request" } else { "Added $n requests" }
+            if a.groups.active == .Some(i) { a.refresh() }
+        }
+        .Delete(i) => {
+            if i >= a.groups.items.len() { fail .Invalid }
+            if prior != .Some(i) {
+                e.deleting = .Some(i)
+                e.feedback = "Delete this collection? All requests stay in History."
+                return
+            }
+            let active = a.groups.active == .Some(i)
+            a.groups.delete(i)?
+            e.end_rename()
+            if active { a.refresh() }
+            e.feedback = "Collection deleted"
+        }
+        _ => ()
+    }
+}
+
+fn State.group_action(mut s: State, move action: GroupAction, mut cmds: ui.Cmds<Msg>) {
+    match move action {
+        .Open => {
+            if s.archive.name == "" { s.notice = "Open a history first"; return }
+            s.go(.History)
+            s.group_editor = .Some(GroupEditor { selected: s.archive.selected, matches: s.archive.ids.clone() })
+            focus_collection(mut cmds)
+        }
+        .Close => s.group_editor = .None
+        .Show(group) => {
+            if group is .Some(i) && i >= s.archive.groups.items.len() { return }
+            s.group_editor = .None
+            s.archive.groups.active = group
+            s.archive.query = ""
+            s.archive.filter = .All
+            s.archive.refresh()
+        }
+        other => {
+            let .Some(e) = s.group_editor.take() else { return }
+            if (try e.change(mut s.archive, move other, mut cmds)) is .Err(reason) { e.feedback = reason.message() }
+            s.group_editor = .Some(move e)
+        }
+    }
+}

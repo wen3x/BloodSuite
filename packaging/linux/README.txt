@@ -20,6 +20,10 @@ Haswell or Zen CPU or newer. The archive includes wgpu-native 29.0.1.1.
 It does not include a GPU driver.
 
 Ctrl+O opens the file view. Ctrl+K opens commands. Ctrl+, opens settings.
+Ctrl+L in History opens collections. Enter a name to group the selected
+request. Add matches includes every filtered result. Open limits History
+to the collection. All history returns to the entire log.
+
 Ctrl+I in History shows connection information and timing. Ctrl+6 opens
 WebSocket and SSE records from a HAR. Ctrl+4 opens Proxy. Select Try
 example store to start the self-contained browser lab. Ctrl+R in History

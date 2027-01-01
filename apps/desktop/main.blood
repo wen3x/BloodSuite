@@ -9,6 +9,7 @@ enum Msg {
     Repeat(RepeatAction)
     Feed(FeedAction)
     Api(ApiAction)
+    Group(GroupAction)
     Graph(GraphAction)
     Rpc(RpcAction)
     Review(ReviewAction)
@@ -79,6 +80,7 @@ struct State {
     confirm_tab: Option<u64> = .None
     repeat_mode: history.ViewMode = .Pretty
     contract: api.Session = api.Session.empty()
+    group_editor: Option<GroupEditor> = .None
     calls: rpc.Session = rpc.Session.empty()
     rpc_pane: RpcPane = .Definition
     confirm_rpc: Option<(u64, rpc.Side)> = .None
@@ -104,6 +106,7 @@ struct State {
 
 fn State.go(mut s: State, page: Page) {
     s.values = .None
+    s.group_editor = .None
     s.review = .None
     if page == .Streams { s.archive.open_feed(s.page == .History) }
     s.replace_input = ""
@@ -215,6 +218,7 @@ fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u64) -> ui
         .Value(action) => s.value_action(move action, mut cmds)
         .Review(action) => s.review_action(action, host)
         .Rpc(action) => s.rpc_action(move action, host, mut cmds)
+        .Group(action) => s.group_action(move action, mut cmds)
         .Graph(action) => s.graph_action(move action, host, mut cmds)
         .Api(action) => s.api_action(move action, host, mut cmds)
         .Feed(action) => s.feed_action(move action, host, mut cmds)

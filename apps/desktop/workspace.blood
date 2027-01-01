@@ -145,6 +145,7 @@ priv fn landing(s: State, mut v: ui.View<Msg>, p: Palette) {
                         command(mut v, p, "Open file", "Ctrl O", .Go(.Open))
                         command(mut v, p, "Local Proxy and browser lab", "Ctrl 4", .Go(.Intercept))
                         command(mut v, p, "View HTTP history", "Ctrl 2", .Go(.History))
+                        if s.archive.name != "" { command(mut v, p, "History collections", "Ctrl L", .Group(.Open)) }
                         command(mut v, p, "Repeater", "Ctrl 5", .Go(.Repeater))
                         command(mut v, p, "WebSocket and SSE", "Ctrl 6", .Go(.Streams))
                         command(mut v, p, "OpenAPI workspace", "Ctrl 7", .Go(.Api))

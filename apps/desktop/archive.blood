@@ -7,6 +7,7 @@ struct Archive {
     name: str = ""
     rows: Vec<history.Row> = []
     feed: Feed = Feed {}
+    groups: history.Collections = history.Collections {}
     ids: Vec<u64> = []
     query: str = ""
     filter: history.Filter = .All
@@ -40,7 +41,7 @@ fn Archive.inspect(mut a: Archive, id: u64) {
 }
 
 fn Archive.refresh(mut a: Archive) {
-    a.ids = history.select(a.rows, a.query, a.filter, a.order)
+    a.ids = a.groups.select(a.rows, a.query, a.filter, a.order)
     a.first = 0
     a.cursor = 0
     a.follow = true

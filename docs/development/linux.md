@@ -60,6 +60,8 @@ The monotonic timer covers reading, decoding, indexing and the first pair of pre
 
 Run `scripts/test-streams` with Python 3, Xvfb, xauth, xdotool and xclip. This generates a temporary HAR containing a WebSocket conversation longer than the retention window, an SSE body in Base64 and a handshake without recorded messages. The test starts a fresh X server, exercises the native inspector, verifies the clipboard and returns to HTTP History at 820 × 560. It does not start a browser.
 
+Run `scripts/test-collections` to check grouping, filtered bulk additions, duplicate handling, selection and deletion under Xvfb at 820 × 560.
+
 Run `scripts/test-rpc-editor` after building to exercise field editing, framed and bare Protobuf, clipboard round trips, search, validation and importing both sides of a recorded call under Xvfb.
 
 Run `scripts/test-rpc` with Debian’s `protobuf-compiler` package to compare encoded bytes against `protoc` and decode independent wire fixtures in all four streaming modes. This dependency is only for interoperability tests.

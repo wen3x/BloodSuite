@@ -32,7 +32,8 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>, p: Palette) {
         if s.alternate.name != "" {
             button(mut v, "switch", if s.showing_lab { "File log" } else { "Local log" }, p, .Normal, .SwitchLog)
         }
-        button(mut v, "open", "Open HAR", p, .Normal, .Go(.Open))
+        collection_bar(mut v, p, s)
+        button(mut v, "open", if v.width() < 980.0 { "Open" } else { "Open HAR" }, p, .Normal, .Go(.Open))
     }
 }
 
@@ -171,6 +172,10 @@ priv fn inspector(mut v: ui.View<Msg>, p: Palette, a: Archive, side: history.Sid
 }
 
 fn history_view(s: State, mut v: ui.View<Msg>, p: Palette) {
+    if s.group_editor is .Some(e) {
+        collections_view(s, e, mut v, p)
+        return
+    }
     if s.review is .Some(report) {
         review_view(s, report, mut v, p)
         return
@@ -189,6 +194,7 @@ fn history_view(s: State, mut v: ui.View<Msg>, p: Palette) {
     let sizes = table_sizes(width)
     let size = rows_visible(height)
     history_keys(mut v, size)
+    v.key(.Char { ch: 108 }, ui.Mods { cmd: true }, .Group(.Open))
     v.key(.Char { ch: 105 }, ui.Mods { cmd: true }, .Details)
     v.key(.Char { ch: 112 }, ui.Mods { cmd: true, shift: true }, .Rpc(.FromHistory(.Request)))
     v.key(.Char { ch: 103 }, ui.Mods { cmd: true, shift: true }, .Graph(.FromHistory))
