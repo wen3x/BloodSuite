@@ -1,0 +1,132 @@
+/// A collection contains stable, sorted original row numbers. Search and
+/// sorting produce a projection, never a new identity for a saved request.
+namespace history
+
+pub const MAX_COLLECTIONS: u64 = 32
+pub const MAX_MEMBERSHIPS: u64 = 200_000
+pub const MAX_NAME: u64 = 96
+
+@derive(Copy, Eq, Show)
+pub enum CollectionError { Name, Duplicate, Invalid, Full, Capacity }
+
+pub fn CollectionError.message(error: CollectionError) -> str {
+    match error {
+        .Name => "Enter a collection name up to 96 bytes on one line."
+        .Duplicate => "Choose a name that is not already in use."
+        .Invalid => "Choose a collection and a valid request."
+        .Full => "A history can contain up to 32 collections."
+        .Capacity => "A history can contain up to 200,000 collection entries."
+    }
+}
+
+@derive(std.Json)
+pub struct Collection {
+    name: str
+    members: Vec<u64> = []
+}
+
+@derive(std.Json)
+pub struct Collections {
+    items: Vec<Collection> = []
+    active: Option<u64> = .None
+}
+
+pub fn Collections.total(c: Collections) -> u64 {
+    let count = 0u64
+    for group in c.items { count += group.members.len() }
+    count
+}
+
+priv fn Collections.check_name(c: Collections, name: str, except: Option<u64>) fails { CollectionError } {
+    if name.len == 0 || name.len > MAX_NAME || name.trim() != name { fail .Name }
+    let bytes: [u8] = name
+    for ch in bytes { if ch < 32 || ch == 127 { fail .Name } }
+    let key = std.text.lower(name)
+    for i in 0..c.items.len() {
+        if except != .Some(i) && std.text.lower(c.items[i].name) == key { fail .Duplicate }
+    }
+}
+
+pub fn Collections.validate(c: Collections, count: u64) fails { CollectionError } {
+    if c.items.len() > MAX_COLLECTIONS { fail .Full }
+    if c.total() > MAX_MEMBERSHIPS { fail .Capacity }
+    if c.active is .Some(i) && i >= c.items.len() { fail .Invalid }
+    for i in 0..c.items.len() {
+        let group = c.items[i]
+        c.check_name(group.name, .Some(i))?
+        for j in 0..group.members.len() {
+            let id = group.members[j]
+            if id >= count || (j > 0 && id <= group.members[j - 1]) { fail .Invalid }
+        }
+    }
+}
+
+pub fn Collections.create(mut c: Collections, name: str) -> u64 fails { CollectionError } {
+    if c.items.len() >= MAX_COLLECTIONS { fail .Full }
+    let clean = name.trim()
+    c.check_name(clean, .None)?
+    let i = c.items.len()
+    c.items.push(Collection { name: move clean })
+    i
+}
+
+pub fn Collections.rename(mut c: Collections, i: u64, name: str) fails { CollectionError } {
+    if i >= c.items.len() { fail .Invalid }
+    let clean = name.trim()
+    c.check_name(clean, .Some(i))?
+    c.items[i].name = move clean
+}
+
+pub fn Collections.delete(mut c: Collections, i: u64) fails { CollectionError } {
+    if (try c.items.remove(i)) is .Err(_) { fail .Invalid }
+    if c.active is .Some(active) {
+        if active == i { c.active = .None }
+        else if active > i { c.active = .Some(active - 1) }
+    }
+}
+
+pub fn Collection.contains(group: Collection, id: u64) -> bool {
+    let lo = 0u64
+    let hi = group.members.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if id == group.members[mid] { return true }
+        if id < group.members[mid] { hi = mid } else { lo = mid + 1 }
+    }
+    false
+}
+
+pub fn Collections.add(mut c: Collections, i: u64, ids: [u64], count: u64) -> u64 fails { CollectionError } {
+    if i >= c.items.len() { fail .Invalid }
+    if ids.len > MAX_MEMBERSHIPS { fail .Capacity }
+    let members = c.items[i].members.clone()
+    let old = members.len()
+    for id in ids {
+        if id >= count { fail .Invalid }
+        members.push(id)
+    }
+    members.sort_by(|a, b| { a.cmp(b) })
+    members.dedup()
+    let added = members.len() - old
+    if c.total() + added > MAX_MEMBERSHIPS { fail .Capacity }
+    c.items[i].members = move members
+    added
+}
+
+pub fn Collections.remove_member(mut c: Collections, i: u64, id: u64) {
+    if i < c.items.len() { c.items[i].members.retain(|member| { member != id }) }
+}
+
+/// Called at the same time as the oldest row leaves a live history.
+pub fn Collections.evict_first(mut c: Collections) {
+    for i in 0..c.items.len() {
+        c.items[i].members.retain(|id| { id != 0 })
+        for j in 0..c.items[i].members.len() { c.items[i].members[j] -= 1 }
+    }
+}
+
+pub fn Collections.select(c: Collections, rows: [Row], query: str, filter: Filter, order: Order) -> Vec<u64> {
+    let .Some(i) = c.active else { return select(rows, query, filter, order) }
+    if i >= c.items.len() || c.items[i].members.len() == 0 { return [] }
+    select_from(rows, query, filter, order, c.items[i].members.view_of())
+}

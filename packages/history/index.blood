@@ -76,10 +76,18 @@ priv fn compare(a: Row, b: Row, column: Column) -> std.Ordering {
 }
 
 pub fn select(rows: [Row], query: str, filter: Filter, order: Order) -> Vec<u64> {
+    let all: Vec<u64> = []
+    select_from(rows, query, filter, order, all.view_of())
+}
+
+fn select_from(rows: [Row], query: str, filter: Filter, order: Order, members: [u64]) -> Vec<u64> {
     let needle = std.text.lower(query.trim())
-    let ids = Vec.with_capacity<u64>(rows.len)
-    for i in 0..rows.len {
-        let id = if order.column == .Number && order.descending { rows.len - i - 1 } else { i }
+    let count = if members.len != 0 { members.len } else { rows.len }
+    let ids = Vec.with_capacity<u64>(count)
+    for i in 0..count {
+        let pos = if order.column == .Number && order.descending { count - i - 1 } else { i }
+        let id = if members.len != 0 { members[pos] } else { pos }
+        if id >= rows.len { continue }
         if matches(rows[id], filter) && (needle == "" || rows[id].search.contains(needle) || std.text.lower(rows[id].note).contains(needle)) {
             ids.push(id)
         }
