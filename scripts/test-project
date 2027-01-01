@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Check offline project integrity and privacy. Pass --large to restore 100k rows."""
+import argparse
+import json
+import os
+from pathlib import Path
+import resource
+import stat
+import subprocess as sub
+import tempfile
+import time
+
+from project_fixture import make_har
+from x11_support import APP, require
+
+
+def execute(*args, expected=0):
+    proc = sub.run([APP, *args], text=True, capture_output=True, timeout=100)
+    if 'private' in proc.stdout or 'private' in proc.stderr:
+        raise AssertionError('The command disclosed protected test data')
+    if proc.returncode != expected:
+        raise AssertionError(f'Unexpected command status {proc.returncode}: {proc.stderr[:200]}')
+    if expected:
+        require(proc.stdout, '')
+        if not proc.stderr:
+            raise AssertionError('Missing failure diagnostic')
+        return
+    require(proc.stderr, '')
+    return json.loads(proc.stdout)
+
+
+def exercise(directory, count):
+    source = directory / 'private.har'
+    target = directory / 'private.bsproj'
+    make_har(source, count)
+    start = time.monotonic()
+    report = execute('--create-project', source, target)
+    saved = time.monotonic()
+    require(report, {'entries': count, 'durable': True})
+    require(stat.S_IMODE(target.stat().st_mode), 0o600)
+    source.unlink()
+    summary = execute('--check-project', target)
+    loaded = time.monotonic()
+    require(summary.pop('load_us') > 0, True)
+    require(summary, {'version': 1, 'entries': count, 'matches': count, 'selected': 1,
+                      'marked': 0, 'notes': 0, 'collections': 0, 'memberships': 0, 'tabs': 0, 'revisions': 0})
+    peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    print(f'{count} records, {target.stat().st_size} bytes, import and save {saved-start:.3f}s, '
+          f'reopen {loaded-saved:.3f}s, peak child RSS {peak} KiB')
+
+    execute('--create-project', target, target, expected=1)
+    link = directory / 'link.bsproj'
+    link.symlink_to(target)
+    execute('--check-project', link, expected=1)
+    execute('--create-project', target, link, expected=1)
+    execute('--check-project', expected=2)
+    execute('--check-project', target, 'unexpected', expected=2)
+    execute('--create-project', source, expected=2)
+    execute('--create-project', source, directory / 'missing.bsproj', expected=1)
+    require((directory / 'missing.bsproj').exists(), False)
+    execute('--check-project', target)
+    with target.open('r+b') as f:
+        data = f.read(8192)
+        at = data.index(b'private')
+        f.seek(at)
+        f.write(b'PRIVATE')
+    execute('--check-project', target, expected=1)
+    with target.open('r+b') as f:
+        f.truncate(49)
+    execute('--check-project', target, expected=1)
+    print('Checked owner-only permissions, overwrite protection, no-follow, checksum and truncation')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--large', action='store_true')
+    options = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix='bloodsuite-project-') as name:
+        mask = os.umask(0)
+        try:
+            exercise(Path(name), 100_000 if options.large else 640)
+        finally:
+            os.umask(mask)

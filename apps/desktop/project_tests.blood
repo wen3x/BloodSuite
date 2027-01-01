@@ -1,0 +1,93 @@
+namespace desktop
+
+priv fn saved_session() -> State fails { history.CollectionError } {
+    let a = example_archive()
+    a.mark()
+    a.rows[2].note = "Revisit checkout"
+    a.query = "cart"
+    a.order = history.Order { column: .Number, descending: true }
+    let i = a.groups.create("Release")?
+    let ids: Vec<u64> = [2, 4]
+    let _ = a.groups.add(i, ids, a.rows.len())?
+    a.groups.active = .Some(i)
+    a.refresh()
+    a.reveal = true
+    let s = State { page: .History, archive: move a }
+    s.repeat_selected()
+    s.deck.tabs[0].http2 = false
+    if s.deck.submit(0) is .Some(key) { let _ = s.deck.finish(key, 1_000_000) }
+    let _ = s.deck.duplicate()
+    s.deck.tabs[1].draft.body = "{}"
+    move s
+}
+
+test "Save captures a self-contained snapshot and a new process restores selection with private fields hidden" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed } {
+        let jobs = Imports.new()
+        defer Imports.release(move jobs)
+        let s = saved_session()?
+        let cmds = ui.Cmds.new<Msg>()
+        s.save_action(.Open, mut cmds)
+        assert s.page == .Save && s.back == .Repeater
+        s.save_action(.Path("release.bsproj"), mut cmds)
+        let effects = update_imports(mut s, .Save(.Submit), move cmds, 0, jobs)
+        assert s.loading && s.ticket == 1
+        let .Ok(job) = jobs.input.try_recv() else { assert false; return }
+        s.archive.rows[2].note = "Changed after capture"
+        jobs.read(job)
+        let _ = update_imports(mut s, .PollImport(1), move effects, 0, jobs)
+        assert !s.loading && s.page == .Repeater && s.archive.project_path == "release.bsproj"
+        let t = State { path: "release.bsproj" }
+        t.deck.sequence = 48
+        t.open()
+        assert t.page == .Repeater && t.archive.selected == .Some(2) && !t.archive.reveal
+        assert t.archive.ids == [4u64, 2u64] && t.archive.rows[2].note == "Revisit checkout"
+        assert t.archive.rows[2].marked && t.archive.groups.active == .Some(0)
+        assert t.deck.active == 1 && t.deck.tabs.len() == 2 && t.deck.tabs[1].draft.body == "{}"
+        assert t.deck.tabs[0].revisions.len() == 1 && !t.deck.busy() && t.deck.sequence == 48
+        let .Ok(report) = check_project("release.bsproj") else { assert false; return }
+        assert !report.contains("Release") && !report.contains("checkout") && !report.contains("cart")
+        assert report.contains("\"memberships\":2") && report.contains("\"selected\":3")
+        jobs.stop()
+    }
+}
+
+test "a cancelled overwrite and a failed replacement preserve the original project and live state" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed } {
+        let jobs = Imports.new()
+        defer Imports.release(move jobs)
+        let s = saved_session()?
+        let path = "cancel.bsproj"
+        let .Ok(target) = storage.destination(path) else { assert false; return }
+        let .Ok(data) = s.archive.snapshot(s.deck, false) else { assert false; return }
+        assert storage.write_project(target, data, |_| { true }) is .Ok(.Durable)
+        let before = std.sys.Fs.read_text(path)?
+        let cmds = ui.Cmds.new<Msg>()
+        s.save_action(.Open, mut cmds)
+        s.save_action(.Path(path.clone()), mut cmds)
+        s.save_action(.Submit, mut cmds)
+        assert !s.loading && s.save_form.confirm is .Some(_)
+        s.save_action(.Path("different.bsproj"), mut cmds)
+        assert s.save_form.confirm is .None
+        s.save_action(.Path(path.clone()), mut cmds)
+        s.save_action(.Submit, mut cmds)
+        let effects = update_imports(mut s, .Save(.Submit), move cmds, 0, jobs)
+        let .Ok(job) = jobs.input.try_recv() else { assert false; return }
+        let effects2 = update_imports(mut s, .Save(.Stop), move effects, 0, jobs)
+        assert s.loading && s.save_form.stopping
+        jobs.read(job)
+        let _ = update_imports(mut s, .PollImport(1), move effects2, 0, jobs)
+        assert !s.loading && s.page == .Save && s.error.contains("cancelled")
+        assert std.sys.Fs.read_text(path)? == before
+        s.go(.Open)
+        s.path = "broken.bsproj"
+        std.sys.write_text("broken.bsproj", "bad")?
+        s.accept_path()
+        assert !s.loading && s.replace_input == "broken.bsproj"
+        s.accept_path()
+        assert s.loading
+        s.open()
+        assert !s.loading && s.error != "" && s.archive.selected == .Some(2) && s.deck.tabs.len() == 2
+        jobs.stop()
+    }
+}

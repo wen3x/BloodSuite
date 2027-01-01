@@ -8,6 +8,8 @@ Extract the complete archive. In the extracted directory run
   ./bloodsuite examples/notes.yaml
   ./bloodsuite examples/notes.graphql
   ./bloodsuite examples/notes.proto
+  ./bloodsuite work.bsproj
+  ./bloodsuite --check-project work.bsproj
   ./bloodsuite --check-rpc examples/notes.proto Watch
   ./bloodsuite --check-api examples/notes.yaml
   ./bloodsuite --check-graphql examples/notes.graphql examples/notes-schema.graphql
@@ -73,7 +75,15 @@ Ctrl+E opens JSON fields in Proxy, Repeater and API. Ctrl+F finds a path.
 Ctrl+Enter applies changes to the draft. Esc discards them. Sending or
 forwarding the draft is a separate action.
 
-History stays in memory. An archive can contain private information.
+Ctrl+S saves a .bsproj snapshot of the current History log and Repeater
+tabs. Ctrl+O opens it. Snapshots include hidden headers, credentials,
+queries and bodies in plain text. Choose a private directory. Unsaved
+changes are lost when you quit. No listener or request is restarted.
+
+--create-project INPUT.har NEW.bsproj imports a local HAR without
+overwriting a file. --check-project reads it and prints counts only.
+
+An archive can contain private information.
 Inspect any text before copying or sharing it. This is an experimental
 build for local development. Use synthetic data when evaluating it.
 

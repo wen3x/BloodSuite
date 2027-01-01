@@ -57,6 +57,8 @@ jobs:
           cd ..
           timeout 90 scripts/test-contract
           timeout 90 scripts/test-collections
+          timeout 90 scripts/test-project
+          timeout 90 scripts/test-project-editor
           timeout 90 scripts/test-graphql
           timeout 90 scripts/test-rpc
           timeout 90 scripts/test-rpc-editor

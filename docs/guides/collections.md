@@ -19,4 +19,4 @@ Select a request in **History** and press **Ctrl+L**, or click **Collections**. 
 - **Add matches** uses the full filtered result at the moment you opened the collection list, including rows outside the visible page. New live requests stay out. When the oldest record leaves the 1,000-row local log it also leaves its collections.
 - Each history has its own set of up to 32 collections. Together they can contain 200,000 memberships. Names are unique within a history, case-insensitive, and limited to 96 UTF-8 bytes.
 
-Collections are in memory for the current history. Closing that history, opening a replacement file or quitting the app discards its collections.
+Press **Ctrl+S** to [save a project](projects.md) with its collections. Closing a history, replacing it with another file or quitting discards unsaved changes.

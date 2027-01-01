@@ -1,0 +1,120 @@
+namespace desktop
+
+struct SaveJob {
+    target: storage.Destination
+    data: project.Snapshot
+    local: bool
+}
+
+struct SaveForm {
+    path: str = ""
+    confirm: Option<storage.Destination> = .None
+    pending: Option<SaveJob> = .None
+    stopping: bool = false
+}
+
+enum SaveAction { Open, Path(str), Submit, Stop }
+
+fn State.save_action(mut s: State, move action: SaveAction, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    if s.loading { return }
+    match move action {
+        .Open => {
+            if s.archive.name == "" && s.deck.tabs.len() == 0 {
+                s.notice = "Open History or create a Repeater tab first"
+                return
+            }
+            s.go(.Save)
+            s.save_form = SaveForm { path: s.archive.project_path.clone() }
+            cmds.focus(ui.key("workspace").child("panel").child("path"))
+        }
+        .Path(text) => {
+            s.error = ""
+            s.save_form.confirm = .None
+            s.save_form.path = move text
+        }
+        .Submit => {
+            if s.page != .Save { return }
+            s.error = ""
+            let output = storage.destination(s.save_form.path)
+            if output is .Err(reason) { s.error = reason.clone(); return }
+            let .Ok(target) = move output else { return }
+            let previous = s.save_form.confirm.take()
+            if target.exists() && !(previous is .Some(prior) && prior.matches(target)) {
+                s.save_form.confirm = .Some(move target)
+                s.error = "A project already exists here. Replace it with this snapshot?"
+                return
+            }
+            let repeat = s.back == .Repeater || s.archive.name == ""
+            let captured = s.archive.snapshot(s.deck, repeat)
+            if captured is .Err(reason) { s.error = reason.clone(); return }
+            let .Ok(data) = move captured else { return }
+            s.save_form.pending = .Some(SaveJob { target: move target, data: move data, local: s.showing_lab })
+            s.ticket += 1
+            s.processed = 0
+            s.loading = true
+            s.save_form.stopping = false
+        }
+        // While writing, the worker handles cancellation before publication.
+        .Stop => { let previous = s.back; s.go(previous) }
+    }
+}
+
+fn State.saved(mut s: State, move path: str, local: bool, result: storage.Written) {
+    if local == s.showing_lab { s.archive.project_path = move path }
+    else { s.alternate.project_path = move path }
+    let previous = s.back
+    s.go(previous)
+    s.notice = if result == .Durable { "Project saved" } else { "Project replaced. Could not sync its directory." }
+}
+
+priv fn project_count(n: u64, noun: str) -> str {
+    if n == 1 { "1 $noun" } else { "$n ${noun}s" }
+}
+
+fn save_view(s: State, mut v: ui.View<Msg>, p: Palette) {
+    let a = s.archive
+    let form = s.save_form
+    let gap = if v.height() < 660.0 { 14.0 } else { 20.0 }
+    v.key(.Escape, ui.Mods {}, .Save(.Stop))
+    if !s.loading {
+        v.key(.Char { ch: 115 }, ui.Mods { cmd: true }, .Save(.Submit))
+        v.key(.Char { ch: 113 }, ui.Mods { cmd: true }, .Close)
+    }
+    v.col("workspace", ui.Box { h: .Fill, align: .Center, justify: .Center, style: surface(mut v, p.base) }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed(642.0), gap }) { mut v =>
+            v.row("top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                logo(mut v, p)
+                label(mut v, "title", "Save project", p.text, 23.0, ui.FACE_SEMIBOLD)
+                v.space()
+                label(mut v, "type", ".bsproj   /   192 MiB max", p.dim, 13.0, ui.FACE_MONO)
+            }
+            rule(mut v, "line", p)
+            v.row("source", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                label(mut v, "title", if a.name == "" { "Repeater" } else { cell_text(a.name, 302.0) }, p.text, 15.0, ui.FACE_SEMIBOLD)
+                v.space()
+                let rows = project_count(a.rows.len(), "row")
+                let groups = project_count(a.groups.items.len(), "collection")
+                let tabs = project_count(s.deck.tabs.len(), "tab")
+                label(mut v, "counts", "$rows   /   $groups   /   $tabs", p.dim, 13.0, ui.FACE_MEDIUM)
+            }
+            if s.loading {
+                label(mut v, "saving", if form.stopping { "Cancelling…" } else { "Saving   /   ${s.processed} records" }, p.blue, 14.0, ui.FACE_MONO)
+                if !form.stopping { button(mut v, "stop", "Cancel save   Esc", p, .Normal, .Save(.Stop)) }
+            } else {
+                v.text_box("what", "Includes every row of the current History log, notes, collections and Repeater tabs. Other logs, schema editors and live connections stay outside this file.", .Fill, .Hug, v.style(type_style(p.dim, 14.0, ui.FACE_REGULAR)))
+                v.col("privacy", ui.Box { gap: 6.0, pad: ui.Insets.all(15.0), style: surface(mut v, p.surface) }) { mut v =>
+                    label(mut v, "title", "This file is not encrypted", p.amber, 14.0, ui.FACE_SEMIBOLD)
+                    v.text_box("warning", "Hidden headers, cookies, query values and message bodies are saved in full. Choose a private directory. New files are readable only by the owner.", .Fill, .Hug, v.style(type_style(p.text, 14.0, ui.FACE_REGULAR)))
+                }
+                field(mut v, "path", "Path to project, e.g. /home/me/notes.bsproj", form.path, p, |move text| { Msg.Save(.Path(move text)) })
+                v.on_key(.Enter, ui.Mods {}, .Save(.Submit))
+                if s.error != "" { v.text_box("problem", s.error, .Fill, .Hug, v.style(type_style(p.amber, 13.0, ui.FACE_MEDIUM))) }
+                v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    v.space()
+                    button(mut v, "cancel", "Cancel   Esc", p, .Muted, .Save(.Stop))
+                    button(mut v, "save", if form.confirm is .Some(_) { "Replace project" } else { "Save project   Enter" }, p, .Primary, .Save(.Submit))
+                }
+            }
+        }
+    }
+}

@@ -3,12 +3,15 @@
 namespace desktop
 
 struct ImportJob {
+    save: Option<SaveJob> = .None
     id: u64
     path: str
 }
 
 enum Loaded {
     Log(Archive)
+    Project(OpenedProject)
+    Saved(str, bool, storage.Written)
     Contract(api.Session)
     Rpc(rpc.Session)
     GraphOps(str, gql.Document)
@@ -16,6 +19,13 @@ enum Loaded {
 }
 
 fn load_document(path: str, checkpoint: |u64| -> bool) -> Result<Loaded, str> needs { std.sys.Fs } {
+    if storage.project_path(path) {
+        let project_file = open_project(path, checkpoint)
+        return match move project_file {
+            .Err(reason) => .Err(move reason)
+            .Ok(file) => .Ok(Loaded.Project(move file))
+        }
+    }
     if rpc_path(path) { return read_rpc(path, checkpoint) }
     if graph_path(path) { return read_graph(path, checkpoint) }
     if !api_path(path) {
@@ -44,6 +54,7 @@ struct Completion {
 
 @derive(Copy)
 struct Progress {
+    stop: bool = false
     id: u64 = 0
     count: u64 = 0
 }
@@ -81,21 +92,29 @@ fn Imports.release(move jobs: Imports) {
     let _ = std.sync.Mutex.into_inner(move progress)
 }
 
-fn Imports.start(jobs: Imports, id: u64, path: str) -> bool {
+fn Imports.start(jobs: Imports, id: u64, path: str, move save: Option<SaveJob>) -> bool {
     jobs.cancel()
     jobs.progress.with { mut status => status = Progress { id } }
-    jobs.input.try_send(ImportJob { id, path: path.clone() }) is .Ok(_)
+    jobs.input.try_send(ImportJob { id, path: path.clone(), save: move save }) is .Ok(_)
+}
+
+priv fn Imports.checkpoint(jobs: Imports, id: u64, count: u64) -> bool {
+    jobs.progress.with { mut status =>
+        let current = status.id == id && !status.stop
+        if current { status.count = count }
+        current
+    }
 }
 
 fn Imports.read(jobs: Imports, job: ImportJob) needs { std.sys.Fs } {
     let id = job.id
-    let result = load_document(job.path, |count| {
-        jobs.progress.with { mut status =>
-            let current = status.id == id
-            if current { status.count = count }
-            current
+    let result: Result<Loaded, str> = if job.save is .Some(save) {
+        let written = storage.write_project(save.target, save.data, |count| { jobs.checkpoint(id, count) })
+        match move written {
+            .Ok(status) => .Ok(Loaded.Saved(save.target.path.clone(), save.local, status))
+            .Err(reason) => .Err(move reason)
         }
-    })
+    } else { load_document(job.path, |count| { jobs.checkpoint(id, count) }) }
     let current = jobs.progress.with { mut status => status.id == id }
     if current { let _ = jobs.output.send(Completion { id, result: move result }) }
 }
@@ -135,11 +154,18 @@ fn update_imports(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>, host: u6
         s.poll_import(jobs, id, mut cmds)
         return move cmds
     }
+    if s.loading && s.page == .Save {
+        if msg is .Save(.Stop) {
+            jobs.progress.with { mut status => status.stop = true }
+            s.save_form.stopping = true
+        }
+        return move cmds
+    }
     let loading = s.loading
     let effects = update(mut s, move msg, move cmds, host)
     if loading && !s.loading { jobs.cancel() }
     if s.loading && !loading {
-        if jobs.start(s.ticket, s.path) {
+        if jobs.start(s.ticket, s.path, s.save_form.pending.take()) {
             effects.after(std.time.millis(30), .PollImport(s.ticket))
         } else {
             s.loading = false

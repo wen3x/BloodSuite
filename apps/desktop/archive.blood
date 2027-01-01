@@ -5,6 +5,7 @@ enum Panel { Messages, Details }
 
 struct Archive {
     name: str = ""
+    project_path: str = ""
     rows: Vec<history.Row> = []
     feed: Feed = Feed {}
     groups: history.Collections = history.Collections {}

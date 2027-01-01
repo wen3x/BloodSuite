@@ -1,0 +1,74 @@
+/// Report identifiers and counts only. No path, label, query, note or message
+/// content is copied to standard output, including on an input error.
+namespace desktop
+
+@derive(std.Json)
+struct ProjectReport {
+    version: u64 = 1
+    entries: u64
+    matches: u64
+    selected: u64
+    marked: u64 = 0
+    notes: u64 = 0
+    collections: u64
+    memberships: u64
+    tabs: u64
+    revisions: u64 = 0
+    load_us: u64
+}
+
+fn check_project(path: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    let result = open_project(path, |_| { true })
+    let data = match move result {
+        .Err(reason) => return .Err(move reason)
+        .Ok(workspace) => move workspace
+    }
+    let a = data.archive
+    let report = ProjectReport {
+        entries: a.rows.len(), matches: a.ids.len()
+        selected: if a.selected is .Some(id) { id + 1 } else { 0u64 }
+        collections: a.groups.items.len(), memberships: a.groups.total()
+        tabs: data.deck.tabs.len(), load_us: std.sys.Clock.now().saturating_sub(start) / 1000
+    }
+    for row in a.rows {
+        if row.marked { report.marked += 1 }
+        if row.note != "" { report.notes += 1 }
+    }
+    for tab in data.deck.tabs { report.revisions += tab.revisions.len() }
+    .Ok(std.json.encode(report))
+}
+
+fn create_project(input: str, output: str) -> Result<str, str> needs { std.sys.Fs } {
+    let .Ok(dest) = storage.destination(output) else { return .Err("Choose a new local .bsproj path.") }
+    if dest.exists() { return .Err("The output already exists. Choose a new .bsproj path.") }
+    let source = load_archive(input)
+    let a = match move source {
+        .Err(reason) => return .Err(move reason)
+        .Ok(archive) => move archive
+    }
+    let .Ok(snapshot) = a.snapshot(repeater.Deck {}, false) else { return .Err("Cannot prepare this project.") }
+    let result = storage.write_project(dest, snapshot, |_| { true })
+    match move result {
+        .Err(reason) => .Err(move reason)
+        .Ok(status) => {
+            let durable = status == .Durable
+            .Ok("{\"entries\":${a.rows.len()},\"durable\":$durable}")
+        }
+    }
+}
+
+fn project_cli(command: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let path = std.sys.Env.arg(1) ?? ""
+    let output = std.sys.Env.arg(2)
+    let create = command == "--create-project"
+    if path == "" || create != (output is .Some(_)) || std.sys.Env.arg(3) is .Some(_) {
+        std.sys.Stdio.eprintln(if create { "Usage: bloodsuite --create-project INPUT.har NEW.bsproj" } else { "Usage: bloodsuite --check-project FILE.bsproj" })
+        return 2
+    }
+    let result = if create { create_project(path, output ?? "") } else { check_project(path) }
+    match move result {
+        .Err(reason) => { std.sys.Stdio.eprintln(reason); 1 }
+        .Ok(text) => if (try std.sys.Stdio.write_out("$text\n")) is .Ok(_) { 0 } else { 1 }
+    }
+}

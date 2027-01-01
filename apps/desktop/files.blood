@@ -16,7 +16,7 @@ fn Folder.list(mut f: Folder, path: str) -> bool needs { std.sys.Fs } {
     let items: Vec<std.sys.DirEntry> = []
     for entry in entries {
         if entry.name == "." || entry.name == ".." || (!f.hidden && entry.name.starts_with(".")) { continue }
-        if entry.kind == .Dir || (entry.kind == .File && (std.text.lower(entry.name).ends_with(".har") || api_path(entry.name) || graph_path(entry.name) || rpc_path(entry.name))) {
+        if entry.kind == .Dir || (entry.kind == .File && (std.text.lower(entry.name).ends_with(".har") || api_path(entry.name) || graph_path(entry.name) || rpc_path(entry.name) || storage.project_path(entry.name))) {
             items.push(entry.clone())
         }
     }
@@ -54,6 +54,15 @@ fn State.accept_path(mut s: State) needs { std.sys.Fs } {
     if (try std.sys.Fs.stat(path)) is .Ok(info) && info.kind == .Dir {
         s.browse(path)
     } else {
+        if storage.project_path(path) {
+            if s.deck.busy() { s.error = project.Error.Busy.message(); return }
+            let has_file = if s.showing_lab { s.alternate.name != "" } else { s.archive.name != "" }
+            if (has_file || s.deck.tabs.len() != 0) && s.replace_input != path {
+                s.replace_input = path.clone()
+                s.error = "Replace the file log and all Repeater tabs? Unsaved edits will be lost."
+                return
+            }
+        }
         if rpc_path(path) && s.calls.changed() != 0 && s.replace_input != path {
             s.replace_input = path.clone()
             s.error = "Replace this RPC schema and discard edited messages?"
@@ -90,7 +99,7 @@ fn files(s: State, mut v: ui.View<Msg>, p: Palette) {
     if s.loading {
         v.col("progress", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 16.0 }) { mut v =>
             let file = std.path.file_name(s.path) ?? "HAR"
-            let status = if rpc_path(s.path) { "Reading Protobuf types…" } else if graph_path(s.path) { "Reading GraphQL…" } else if api_path(s.path) { "Reading OpenAPI operations…" } else if s.processed == 0 { "Reading archive…" } else { "${s.processed} requests indexed" }
+            let status = if storage.project_path(s.path) { "Opening project   /   ${s.processed} records" } else if rpc_path(s.path) { "Reading Protobuf types…" } else if graph_path(s.path) { "Reading GraphQL…" } else if api_path(s.path) { "Reading OpenAPI operations…" } else if s.processed == 0 { "Reading archive…" } else { "${s.processed} requests indexed" }
             label(mut v, "file", history.clip(file, 54), p.text, 18.0, ui.FACE_SEMIBOLD)
             label(mut v, "status", status, p.dim, 14.0, ui.FACE_MONO)
             button(mut v, "cancel", "Cancel import", p, .Normal, .CancelImport)
@@ -123,7 +132,7 @@ fn files(s: State, mut v: ui.View<Msg>, p: Palette) {
             })
             v.row_ix(i, ui.Box { h: .Fixed(32.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: st }) { mut v =>
                 let ink = if directory { p.blue } else { p.green }
-                v.text_box("type", if directory { "DIR" } else if rpc_path(item.name) { "RPC" } else if graph_path(item.name) { "GQL" } else if api_path(item.name) { "API" } else { "HAR" }, .Fixed(50.0), .Hug, v.style(type_style(ink, 11.0, ui.FACE_MONO)))
+                v.text_box("type", if directory { "DIR" } else if storage.project_path(item.name) { "PROJ" } else if rpc_path(item.name) { "RPC" } else if graph_path(item.name) { "GQL" } else if api_path(item.name) { "API" } else { "HAR" }, .Fixed(50.0), .Hug, v.style(type_style(ink, 11.0, ui.FACE_MONO)))
                 label(mut v, "name", history.clip(item.name, 58), p.text, 13.0, ui.FACE_MEDIUM)
             }
             v.on_click(.Pick(i))
@@ -140,9 +149,9 @@ fn files(s: State, mut v: ui.View<Msg>, p: Palette) {
     v.on_key(.Enter, ui.Mods {}, .Open)
     if s.error != "" { label(mut v, "error", s.error, p.accent, 13.0, ui.FACE_MEDIUM) }
     v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-        label(mut v, "limit", "HAR 64 MiB     OpenAPI 8 MiB     GraphQL 2 MiB     Proto 512 KiB", p.dim, 12.0, ui.FACE_MEDIUM)
+        label(mut v, "limit", "Project 192 MiB    HAR 64 MiB    API 8 MiB    GQL 2 MiB    Proto 512 KiB", p.dim, 12.0, ui.FACE_MEDIUM)
         v.space()
-        let caption = if rpc_path(s.path) && s.replace_input != "" { "Replace RPC" } else if s.pending_graph is .Some(_) { "Replace GraphQL" } else if s.replace_input != "" { "Replace API" } else if api_path(s.path) { "Open API" } else { "Open" }
+        let caption = if storage.project_path(s.path) && s.replace_input != "" { "Replace session" } else if rpc_path(s.path) && s.replace_input != "" { "Replace RPC" } else if s.pending_graph is .Some(_) { "Replace GraphQL" } else if s.replace_input != "" { "Replace API" } else if api_path(s.path) { "Open API" } else { "Open" }
         button(mut v, "import", caption, p, .Primary, .Open)
     }
 }

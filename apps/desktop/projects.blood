@@ -1,0 +1,51 @@
+namespace desktop
+
+struct OpenedProject {
+    archive: Archive
+    deck: repeater.Deck
+    repeat: bool
+}
+
+fn Archive.snapshot(a: Archive, deck: repeater.Deck, repeat: bool) -> Result<project.Snapshot, str> {
+    let v = project.View {
+        name: a.name.clone(), query: a.query.clone(), order: a.order, filter: a.filter
+        selected: a.selected, groups: a.groups.clone(), repeater_open: repeat
+    }
+    let result = try project.capture(move v, a.rows, deck)
+    match move result {
+        .Err(reason) => .Err(reason.message())
+        .Ok(s) => .Ok(move s)
+    }
+}
+
+fn open_project(path: str, checkpoint: |u64| -> bool) -> Result<OpenedProject, str> needs { std.sys.Fs } {
+    let loaded = storage.read_project(path, checkpoint)
+    match move loaded {
+        .Err(reason) => .Err(move reason)
+        .Ok(data) => {
+            let v = move data.state
+            let a = Archive {
+                name: move v.name, project_path: path.clone(), rows: move data.rows, query: move v.query
+                order: v.order, filter: v.filter, selected: v.selected, groups: move v.groups
+            }
+            a.refresh()
+            if !checkpoint(a.rows.len()) { return .Err(project.Error.Cancelled.message()) }
+            .Ok(OpenedProject { archive: move a, deck: move data.deck, repeat: v.repeater_open })
+        }
+    }
+}
+
+fn State.install_project(mut s: State, move file: OpenedProject) {
+    // Lives outside the saved format. Never recycle an old completion ticket.
+    file.deck.sequence = s.deck.sequence
+    s.deck = move file.deck
+    s.h2 = lab.Http2.new()
+    s.repeat_frames = false
+    s.repeat_mode = .Pretty
+    s.confirm_tab = .None
+    s.replace_file(move file.archive)
+    let repeat = s.deck.tabs.len() != 0 && (file.repeat || s.archive.name == "")
+    s.go(if repeat { .Repeater } else { .History })
+    s.path = ""
+    s.notice = "Project opened"
+}

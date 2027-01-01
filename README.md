@@ -12,7 +12,7 @@ A native Linux workspace for inspecting HTTP exchanges and debugging your own ap
 
 After building, run `build/bloodsuite --demo` for a synthetic Store API session or `build/bloodsuite path/to/archive.har` to open a local HAR 1.2 log. Use **Ctrl+O** to browse folders or enter a path, **Ctrl+K** for commands, **Ctrl+,** for settings and **Ctrl+Q** to quit.
 
-Filter and sort the history, mark a record or add a temporary note, then switch between raw, formatted, headers and hexadecimal previews. Use **Ctrl+F** to filter, **Esc** to leave the field and **Ctrl+M** to toggle a mark. Arrow keys, Home, End and Page Up/Down navigate the filtered list. Scroll without changing the selection and click its number to return. **Ctrl+1**, **Ctrl+2** and **Ctrl+3** open Home, History and Decoder. The decoder handles UTF-8 text with Base64, hexadecimal or percent encoding. Sessions and notes are in memory. A successful import replaces the current log. Imports opened from the file browser run in the background. **Cancel import** keeps the path for another attempt. **Esc** returns to the previous tool. Errors and cancellations preserve the existing log. Files passed at launch load before the window opens.
+Filter and sort the history, mark a record or add a note, then switch between raw, formatted, headers and hexadecimal previews. Use **Ctrl+F** to filter, **Esc** to leave the field and **Ctrl+M** to toggle a mark. Arrow keys, Home, End and Page Up/Down navigate the filtered list. Scroll without changing the selection and click its number to return. **Ctrl+1**, **Ctrl+2** and **Ctrl+3** open Home, History and Decoder. The decoder handles UTF-8 text with Base64, hexadecimal or percent encoding. Use **Ctrl+S** to save your work. A successful HAR import replaces the file log. Imports opened from the file browser run in the background. **Cancel import** keeps the path for another attempt. **Esc** returns to the previous tool. Errors and cancellations preserve the existing log. Files passed at launch load before the window opens.
 
 Press **Ctrl+L** in History to [organize requests into collections](docs/guides/collections.md). Add the current request or all filtered matches, then open a collection to search inside it.
 
@@ -22,7 +22,13 @@ For [WebSocket messages and server-sent events](docs/guides/streams.md), press *
 
 Drag the divider between Request and Response to adjust the inspector. Theme and divider changes persist in `$XDG_CONFIG_HOME/bloodsuite/preferences.db` or `~/.config/bloodsuite/preferences.db`. The app creates this database only after you change a preference.
 
-File inspection and the decoder work offline. Imports are limited to 64 MiB, 100,000 entries and 500,000 headers. Raw views reconstruct the recorded fields, they are not byte-exact network captures. Common sensitive headers and URL parameters are hidden by default. **Bodies, paths and custom headers may still contain secrets.** Inspect the preview before copying it. Do not share real logs in issues.
+File inspection and the decoder work offline. HAR imports are limited to 64 MiB, 100,000 entries and 500,000 headers. Raw views reconstruct the recorded fields, they are not byte-exact network captures. Common sensitive headers and URL parameters are hidden by default. **Bodies, paths and custom headers may still contain secrets.** Inspect the preview before copying it. Do not share real logs in issues.
+
+## Save and reopen a project
+
+Press **Ctrl+S** to [save a local project](docs/guides/projects.md) and **Ctrl+O** to open a `.bsproj` file. Projects keep the full selected log, annotations, collections, filters and Repeater tabs. The original HAR is no longer needed. Sessions stay in memory until you save them.
+
+**Projects are unencrypted and include hidden fields.** Store them in a private directory. Use `./bloodsuite --check-project work.bsproj` to validate a project and see a counts-only summary.
 
 ## Debug one endpoint on your local API
 

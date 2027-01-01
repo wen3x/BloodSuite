@@ -8,6 +8,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let p = palette(s.light)
     // Linux maps the physical Ctrl key to the toolkit primary modifier.
     let ctrl = ui.Mods { cmd: true }
+    if s.page == .Save { save_view(s, mut v, p); return }
     if s.values is .Some(e) {
         v.key(.Char { ch: 113 }, ctrl, .Close)
         v.key(.F { n: 11 }, ui.Mods {}, .Fullscreen)
@@ -31,6 +32,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 51 }, ctrl, .Go(.Decoder))
     v.key(.Char { ch: 107 }, ctrl, .Go(.Commands))
     v.key(.Char { ch: 111 }, ctrl, .Go(.Open))
+    v.key(.Char { ch: 115 }, ctrl, .Save(.Open))
     v.key(.Char { ch: 44 }, ctrl, .Go(.Settings))
     v.key(.Char { ch: 113 }, ctrl, .Close)
     v.key(.F { n: 11 }, ui.Mods {}, .Fullscreen)
@@ -139,10 +141,11 @@ priv fn landing(s: State, mut v: ui.View<Msg>, p: Palette) {
                 } else if s.page == .Settings {
                     command(mut v, p, "Appearance", if s.light { "Light   /   Switch to dark" } else { "Dark   /   Switch to light" }, .Theme)
                     command(mut v, p, "Inspector split", "${s.split}%   /   Reset", .ResetSplit)
-                    label(mut v, "privacy", "Temporary sessions are held in memory. Imports never send requests.", p.dim, 13.0, ui.FACE_REGULAR)
+                    label(mut v, "privacy", "Sessions stay in memory until you save a project with Ctrl S.", p.dim, 13.0, ui.FACE_REGULAR)
                 } else {
                     v.scroll("actions", ui.Box { h: .Fill }) { mut v =>
                         command(mut v, p, "Open file", "Ctrl O", .Go(.Open))
+                        command(mut v, p, "Save project", "Ctrl S", .Save(.Open))
                         command(mut v, p, "Local Proxy and browser lab", "Ctrl 4", .Go(.Intercept))
                         command(mut v, p, "View HTTP history", "Ctrl 2", .Go(.History))
                         if s.archive.name != "" { command(mut v, p, "History collections", "Ctrl L", .Group(.Open)) }

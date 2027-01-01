@@ -60,7 +60,15 @@ The monotonic timer covers reading, decoding, indexing and the first pair of pre
 
 Run `scripts/test-streams` with Python 3, Xvfb, xauth, xdotool and xclip. This generates a temporary HAR containing a WebSocket conversation longer than the retention window, an SSE body in Base64 and a handshake without recorded messages. The test starts a fresh X server, exercises the native inspector, verifies the clipboard and returns to HTTP History at 820 × 560. It does not start a browser.
 
+## Persistent projects
+
+Run `scripts/test-project` to verify versioned snapshots, mode 0600 under a permissive umask, refusal to follow links or overwrite existing CLI output, corrupt input and counts-only reports. `scripts/test-project --large` repeats the test on 100,000 synthetic rows. Run `scripts/test-project-editor` to save a filtered collection, a marked and annotated request and two tabs in X11, remove the source HAR, start a new process and verify restoration and a confirmed overwrite. Set `BLOODSUITE_PROJECT_LARGE=1` for the same X11 test on 100,000 rows.
+
+In one local Debian 13 development run, the 100,000-row CLI fixture produced a 66,889,155-byte file. Import and save took 4.909 seconds and a fresh process reopened it in 3.551 seconds. Peak child RSS was 207,596 KiB. These values depend on machine and build. The separate large X11 test included an additional save with the collection and three Repeater revisions.
+
 Run `scripts/test-collections` to check grouping, filtered bulk additions, duplicate handling, selection and deletion under Xvfb at 820 × 560.
+
+## Native schema editors
 
 Run `scripts/test-rpc-editor` after building to exercise field editing, framed and bare Protobuf, clipboard round trips, search, validation and importing both sides of a recorded call under Xvfb.
 
