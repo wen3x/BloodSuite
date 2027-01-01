@@ -5,7 +5,7 @@ namespace store
 pub const MAX_BODY: u64 = 8192
 pub const MAX_TARGET: u64 = 256
 
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct Draft {
     method: str = "POST"
     target: str = "/api/v1/cart/items"
@@ -187,4 +187,12 @@ pub fn Cart.apply(mut c: Cart, d: Draft) -> wire.Response {
         }
         _ => unavailable()
     }
+}
+
+/// Only validated quantities may re-enter the local fixture from a project.
+pub fn Cart.quantities(c: Cart) -> (u64, u64) { (c.orbit, c.zenith) }
+
+pub fn Cart.from_counts(first: u64, second: u64) -> Option<Cart> {
+    if first > orbit().stock || second > zenith().stock { return .None }
+    .Some(Cart { orbit: first, zenith: second })
 }

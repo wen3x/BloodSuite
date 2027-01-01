@@ -1,13 +1,13 @@
 /// Stable original indexes survive sorting and filtering, including duplicate URLs.
 namespace history
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum Column { Number, Method, Host, Path, Protocol, Status, Duration }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum Filter { All, Success, Redirect, ClientError, ServerError, Failed, Marked }
 
-@derive(Copy)
+@derive(Copy, std.Json)
 pub struct Order {
     column: Column = .Number
     descending: bool = false

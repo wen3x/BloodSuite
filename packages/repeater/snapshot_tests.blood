@@ -1,0 +1,71 @@
+namespace repeater
+
+test "saved tabs restore their independent drafts, carts, revisions, stream metadata and navigation" {
+    let d = Deck {}
+    assert d.add(store.Draft {}, "History #3", store.Cart.new())
+    let .Some(first) = d.submit(100) else { assert false; return }
+    assert d.finish(first, 1_000_100)
+    let .Some(second) = d.submit(2_000_000) else { assert false; return }
+    assert d.finish(second, 4_000_000)
+    d.tabs[0].select_revision(false)
+    d.tabs[0].draft.body = "{"
+    d.tabs[0].delayed = true
+    assert d.add(store.Draft {}, "History #4", store.Cart.new())
+    d.tabs[1].http2 = true
+    let .Some(third) = d.submit(33) else { assert false; return }
+    let stream = Stream { id: 3, connection: 9, request_fields: ":method: POST", trace: "HEADERS" }
+    let reply = Completion { cart: store.Cart.new(), response: store.reply(204, ""), stream: .Some(move stream) }
+    assert d.commit(third, 43, move reply)
+    let text = std.json.encode(d.snapshot()?)
+    let restored = std.json.decode<SavedDeck>(text)?
+    let loaded = restored.into_deck(73)?
+    assert !loaded.busy() && loaded.tabs.len() == 2 && loaded.active == 1
+    assert loaded.tabs[0].draft.body == "{" && loaded.tabs[0].initial == store.Draft {}
+    assert loaded.tabs[0].delayed && loaded.tabs[0].changed() && loaded.tabs[0].position == 0
+    assert loaded.tabs[0].count == 2 && loaded.tabs[0].revisions[0].elapsed_ms == 1.0
+    let (a, b) = loaded.tabs[0].cart.quantities()
+    assert a == 4 && b == 0
+    assert loaded.tabs[1].http2 && loaded.tabs[1].revisions[0].stream is .Some(info) && info.id == 3 && info.trace == "HEADERS"
+    loaded.tabs[0].restore()
+    assert loaded.tabs[0].draft == store.Draft {}
+    assert loaded.duplicate() && loaded.tabs[2].id == 3 && loaded.sequence == 73
+}
+
+test "saving refuses a pending completion and restoring cannot revive a cancelled ticket" {
+    let d = Deck {}
+    assert d.add(store.Draft {}, "", store.Cart.new())
+    let .Some(stale) = d.submit(1) else { assert false; return }
+    assert d.busy() && (try d.snapshot()) is .Err(.Busy)
+    d.tabs[0].cancel()
+    let saved = d.snapshot()?
+    let loaded = saved.into_deck(d.sequence)?
+    let .Some(next) = loaded.submit(2) else { assert false; return }
+    assert !loaded.finish(stale, 3) && loaded.busy() && loaded.finish(next, 4)
+    assert loaded.tabs[0].count == 1
+}
+
+test "reject forged indices, counters, stock and oversized text before restoring a deck" {
+    let d = Deck {}
+    assert d.add(store.Draft {}, "", store.Cart.new())
+    let .Some(first) = d.submit(1) else { assert false; return }
+    assert d.finish(first, 2)
+    assert d.duplicate()
+    let a = d.snapshot()?
+    a.active = 2
+    assert (try a.validate()) is .Err(.Invalid)
+    a.active = 0
+    a.tabs[1].id = 1
+    assert (try a.validate()) is .Err(.Invalid)
+    a.tabs[1].id = 2
+    a.tabs[0].orbit = 8
+    assert (try a.validate()) is .Err(.Invalid)
+    a.tabs[0].orbit = 0
+    a.tabs[0].revisions[0].number = 0
+    assert (try a.validate()) is .Err(.Invalid)
+    a.tabs[0].revisions[0].number = 1
+    a.tabs[0].position = 1
+    assert (try a.validate()) is .Err(.Invalid)
+    a.tabs[0].position = 0
+    a.tabs[0].draft.body = std.text.repeat("A", 65_537)
+    assert (try a.validate()) is .Err(.Limit)
+}

@@ -12,6 +12,7 @@ pub struct Ticket {
     http2: bool
 }
 
+@derive(std.Json)
 pub struct Stream {
     id: u32
     connection: u64
@@ -25,6 +26,7 @@ pub struct Completion {
     stream: Option<Stream> = .None
 }
 
+@derive(std.Json)
 pub struct Revision {
     sent: store.Draft
     response: wire.Response

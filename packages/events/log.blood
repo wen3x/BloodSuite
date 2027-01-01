@@ -7,12 +7,13 @@ pub const MAX_BYTES: u64 = 2 * 1024 * 1024
 pub const MAX_PAYLOAD: u64 = 65_536
 pub const MAX_LABEL: u64 = 512
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum Kind { Plain, WebSocket, Sse }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum Direction { Sent, Received, Unknown }
 
+@derive(std.Json)
 pub struct Message {
     number: u64 = 0
     direction: Direction = .Received
@@ -27,9 +28,10 @@ pub struct Message {
 
 pub fn Message.size(m: Message) -> u64 { m.data.len + m.name.len + m.id.len }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum Issue { None, Missing, Encoding, Schema }
 
+@derive(std.Json)
 pub struct Capture {
     issue: Issue = .None
     kind: Kind = .Plain

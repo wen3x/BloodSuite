@@ -1,0 +1,104 @@
+/// Persist only inert Repeater data. A saved deck never owns a timer, an
+/// in-flight completion, a connection, or authorization to perform a send.
+namespace repeater
+
+@derive(Copy, Eq, Show)
+pub enum SnapshotError { Busy, Invalid, Limit }
+
+@derive(std.Json)
+pub struct SavedTab {
+    id: u64
+    origin: str
+    initial: store.Draft
+    draft: store.Draft
+    orbit: u64
+    zenith: u64
+    revisions: Vec<Revision>
+    position: u64
+    count: u64
+    delayed: bool
+    http2: bool
+}
+
+@derive(std.Json)
+pub struct SavedDeck {
+    tabs: Vec<SavedTab> = []
+    active: u64 = 0
+    last_id: u64 = 0
+}
+
+pub fn Deck.busy(d: Deck) -> bool {
+    for t in d.tabs { if t.busy() { return true } }
+    false
+}
+
+priv fn single_line(s: str, limit: u64) -> bool {
+    s.len <= limit && !s.contains("\n") && !s.contains("\r")
+}
+
+priv fn bounded(d: store.Draft) -> bool {
+    // Preserve incomplete edits. The send path still checks method, target,
+    // message size and the fixture's JSON rules before using any draft.
+    single_line(d.method, 64) && single_line(d.target, 4096) && single_line(d.body, 65_536)
+}
+
+priv fn SavedTab.check(t: SavedTab) fails { SnapshotError } {
+    if !single_line(t.origin, 128) || !bounded(t.initial) || !bounded(t.draft) { fail .Limit }
+    if store.Cart.from_counts(t.orbit, t.zenith) is .None { fail .Invalid }
+    let n = t.revisions.len()
+    if n > MAX_REVISIONS || t.count > 1_000_000_000 { fail .Limit }
+    if t.count < n || (t.count > n && n < MAX_REVISIONS) { fail .Invalid }
+    if t.position > n.saturating_sub(1) { fail .Invalid }
+    for i in 0..n {
+        let r = t.revisions[i]
+        if r.number != t.count - n + i + 1 || r.elapsed_ms < 0.0 || !std.f64.is_finite(r.elapsed_ms) { fail .Invalid }
+        if !bounded(r.sent) || r.response.headers.len() > 256 { fail .Limit }
+        if r.response.body.content is .Some(body) && body.len > 65_536 { fail .Limit }
+        if r.stream is .Some(stream) {
+            if stream.id == 0 || stream.id > 2_147_483_647 || stream.id % 2 == 0 { fail .Invalid }
+            if stream.request_fields.len > 65_536 || stream.trace.len > 65_536 { fail .Limit }
+        }
+    }
+}
+
+pub fn SavedDeck.validate(d: SavedDeck) fails { SnapshotError } {
+    if d.tabs.len() > MAX_TABS || d.last_id > 1_000_000_000 { fail .Limit }
+    if d.active > d.tabs.len().saturating_sub(1) { fail .Invalid }
+    let last = 0u64
+    for t in d.tabs {
+        if t.id <= last || t.id > d.last_id { fail .Invalid }
+        t.check()?
+        last = t.id
+    }
+}
+
+pub fn Deck.snapshot(d: Deck) -> SavedDeck fails { SnapshotError } {
+    if d.busy() { fail .Busy }
+    let saved = SavedDeck { active: d.active, last_id: d.last_id }
+    for t in d.tabs {
+        let (orbit, zenith) = t.cart.quantities()
+        saved.tabs.push(SavedTab {
+            id: t.id, origin: t.origin.clone(), initial: t.initial.clone(), draft: t.draft.clone()
+            orbit, zenith, revisions: t.revisions.clone(), position: t.position, count: t.count
+            delayed: t.delayed, http2: t.http2
+        })
+    }
+    saved.validate()?
+    move saved
+}
+
+/// Use the host session's send sequence so a stale callback cannot match
+/// the first send after restoration, even if a tab number is reused.
+pub fn SavedDeck.into_deck(move d: SavedDeck, sequence: u64) -> Deck fails { SnapshotError } {
+    d.validate()?
+    let restored = Deck { active: d.active, last_id: d.last_id, sequence }
+    for t in move d.tabs {
+        let .Some(cart) = store.Cart.from_counts(t.orbit, t.zenith) else { fail .Invalid }
+        restored.tabs.push(Tab {
+            id: t.id, origin: move t.origin, initial: move t.initial, draft: move t.draft
+            cart, revisions: move t.revisions, position: t.position, count: t.count
+            delayed: t.delayed, http2: t.http2
+        })
+    }
+    move restored
+}

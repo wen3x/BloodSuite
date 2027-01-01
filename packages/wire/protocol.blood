@@ -34,7 +34,7 @@ pub fn Version.label(v: Version) -> str {
 
 /// HAR 1.2 uses -1 for unavailable phases and includes TLS inside connect.
 /// Keep unreported durations distinct from zero, including reused connections.
-@derive(Copy)
+@derive(Copy, std.Json)
 pub struct Timings {
     blocked: f64 = -1.0
     dns: f64 = -1.0

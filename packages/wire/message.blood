@@ -1,17 +1,20 @@
 /// Ordered pairs preserve repeated headers. A missing body is distinct from an empty one.
 namespace wire
 
+@derive(std.Json)
 pub struct Header {
     name: str
     value: str
 }
 
+@derive(std.Json)
 pub struct Body {
     mime: str = ""
     content: Option<str> = .None
     encoding: str = ""
 }
 
+@derive(std.Json)
 pub struct Request {
     method: str
     url: str
@@ -22,9 +25,10 @@ pub struct Request {
 
 /// An API may itself return 499, 502 or 504. Do not infer the source of a
 /// response from its status when comparing it with a development contract.
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum ResponseSource { Recorded, Cancelled, ProxyError }
 
+@derive(std.Json)
 pub struct Response {
     source: ResponseSource = .Recorded
     status: u64
@@ -34,6 +38,7 @@ pub struct Response {
     body: Body = Body {}
 }
 
+@derive(std.Json)
 pub struct Exchange {
     request: Request
     response: Response
