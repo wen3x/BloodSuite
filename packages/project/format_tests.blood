@@ -1,0 +1,105 @@
+namespace project
+
+priv fn example(id: u64) -> history.Row {
+    let record = wire.Exchange {
+        request: wire.Request {
+            method: "GET", url: "https://example.test/items/$id?private", protocol: "HTTP/2"
+            headers: [wire.Header { name: "Cookie", value: "private" }]
+        }
+        response: wire.Response {
+            status: 201, reason: "Created", protocol: "h2"
+            headers: [wire.Header { name: "Link", value: "one" }, wire.Header { name: "Link", value: "two" }]
+            body: wire.Body { mime: "application/json", content: .Some("{\n\"id\": $id\n}") }
+        }
+        duration_ms: 9.125, stream_id: .Some(1), timings: wire.Timings { wait: 0.125 }
+    }
+    history.Row.from_record(move record)
+}
+
+priv fn encode(s: Snapshot) -> str fails { Error } {
+    let text = ""
+    s.write(|block| { text.push(block); true }, |_| { true })?
+    move text
+}
+
+test "round trip rebuilds search keys, preserves the original and never stores derived reveal text" {
+    let rows = [example(1), example(2), example(3)]
+    rows[0].original = "GET /unchanged HTTP/1.1\r\n\r\n"
+    rows[0].record.response.source = .Cancelled
+    rows[1].marked = true
+    rows[1].note = "Проверить × 2"
+    rows[1].search = "ephemeral-memory"
+    rows[2].record.response.body.content = .Some("")
+    let v = View {
+        name: "Test", query: "проверить", filter: .Marked, selected: .Some(1)
+        order: history.Order { column: .Status, descending: true }
+    }
+    let i = v.groups.create("Мои запросы")?
+    let ids: Vec<u64> = [2, 1]
+    assert v.groups.add(i, ids, 3)? == 2
+    v.groups.active = .Some(i)
+    let s = capture(move v, rows, repeater.Deck {})?
+    rows[1].note = "Later edit"
+    let text = encode(s)?
+    assert !text.contains("ephemeral-memory") && !text.contains("Later edit")
+    let back = read(text, |_| { true })?
+    assert back.rows.len() == 3 && back.state.name == "Test"
+    assert back.state.groups.active == .Some(0) && back.state.groups.items[0].members == [1u64, 2u64]
+    assert back.rows[0].original.starts_with("GET /unchanged") && back.rows[0].record.response.source == .Cancelled
+    assert back.rows[1].marked && back.rows[1].note == "Проверить × 2"
+    assert back.rows[1].protocol == .Http2 && back.rows[1].record.stream_id == .Some(1)
+    assert back.rows[1].record.timings.wait == 0.125 && back.rows[1].record.response.headers[1].value == "two"
+    assert !history.preview(back.rows[1], .Request, .Raw, false).contains("private")
+    assert history.preview(back.rows[1], .Request, .Raw, true).contains("private")
+    assert back.rows[2].record.response.body.content == .Some("") && back.rows[2].record.request.body.content is .None
+    let ids2 = back.state.groups.select(back.rows, back.state.query, back.state.filter, back.state.order)
+    assert ids2 == [1u64] && back.state.selected == .Some(1) && back.state.order.descending
+}
+
+test "WebSocket annotations and incremental SSE data remain available after reopening" {
+    let src = r#"{"log":{"entries":[
+        {"request":{"method":"GET","url":"wss://example.test/demo"},"response":{"status":101},"_webSocketMessages":[
+          {"type":"receive","opcode":2,"data":"AP8="},{"type":"send","opcode":1,"data":"Привет"}]},
+        {"request":{"method":"GET","url":"https://example.test/push"},"response":{"status":200,
+          "content":{"mimeType":"text/event-stream","text":"id: 42\ndata: First\ndata: Second\n\n"}}}
+    ]}}"#
+    let rows = history.prepare(har.parse(src)?)
+    let bytes = encode(capture(View { name: "Feed" }, rows, repeater.Deck {})?)?
+    let back = read(bytes, |_| { true })?
+    let ws = back.rows[0].record.events
+    let sse = back.rows[1].record.events
+    assert ws.kind == .WebSocket && ws.items[0].base64 && ws.items[0].opcode == .Some(2)
+    assert ws.items[1].data == "Привет" && ws.items[1].direction == .Sent
+    assert sse.kind == .Sse && sse.items[0].id == "42" && sse.items[0].data == "First\nSecond"
+}
+
+test "a damaged, truncated or unsupported project cannot return partial data" {
+    let rows = [example(1)]
+    let s = capture(View { name: "Test" }, rows, repeater.Deck {})?
+    let text = encode(s)?
+    let newer = std.text.replace(text, magic(), "BLOODSUITE-PROJECT 2")
+    assert (try read(newer, |_| { true })) is .Err(.Version)
+    assert (try read(std.text.replace(text, "Test", "test"), |_| { true })) is .Err(.Integrity)
+    assert (try read("${text}leftover", |_| { true })) is .Err(.Integrity)
+    assert (try read(text[..text.len - 1], |_| { true })) is .Err(.Invalid)
+    assert (try read(text[..13], |_| { true })) is .Err(.Invalid)
+    assert (try s.write(|_| { false }, |_| { true })) is .Err(.Output)
+    let bad: Vec<u8> = [255, 10]
+    assert (try read(bad, |_| { true })) is .Err(.Invalid)
+}
+
+test "cancellation, chunked output and oversized metadata" {
+    let rows: Vec<history.Row> = []
+    for i in 0..600 { rows.push(example(i)) }
+    let s = capture(View { name: "Sample" }, rows, repeater.Deck {})?
+    let blocks = 0u64
+    let data = ""
+    s.write(|part| { blocks += 1; data.push(part); true }, |_| { true })?
+    assert blocks >= 2 && read(data, |_| { true })?.rows.len() == 600
+    assert (try s.write(|_| { true }, |done| { done < 128 })) is .Err(.Cancelled)
+    assert (try read(data, |done| { done < 512 })) is .Err(.Cancelled)
+    assert (try capture(View { name: "Bad", selected: .Some(600) }, rows, repeater.Deck {})) is .Err(.Invalid)
+    rows[0].note = std.text.repeat("A", MAX_NOTE + 1)
+    let large = capture(View { name: "Sample" }, rows, repeater.Deck {})?
+    assert (try encode(large)) is .Err(.Note)
+}

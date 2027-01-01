@@ -1,0 +1,87 @@
+/// Explicit, local project I/O. Only caller-selected paths reach this file.
+/// A project cannot choose a path, load another file or configure a listener.
+namespace storage
+
+pub fn project_path(path: str) -> bool { std.text.lower(path).ends_with(".bsproj") }
+
+pub fn read_project(path: str, checkpoint: |u64| -> bool) -> Result<project.Restored, str> needs { std.sys.Fs } {
+    if !checkpoint(0) { return .Err(project.Error.Cancelled.message()) }
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(path, project.MAX_BYTES) else {
+        return .Err("Choose a regular project file up to 192 MiB. Links are not supported.")
+    }
+    let decoded = try project.read(data.view_of(), checkpoint)
+    match move decoded {
+        .Err(reason) => .Err(reason.message())
+        .Ok(result) => .Ok(move result)
+    }
+}
+
+/// Keep the metadata seen at confirmation. Abort when a different target is
+/// visible before publication, including a symlink or a changed regular file.
+pub struct Destination {
+    path: str
+    priv previous: Option<std.sys.Stat> = .None
+}
+
+pub fn Destination.exists(d: Destination) -> bool { d.previous is .Some(_) }
+
+pub fn Destination.matches(d: Destination, other: Destination) -> bool {
+    d.path == other.path && d.previous == other.previous
+}
+
+pub fn destination(path: str) -> Result<Destination, str> needs { std.sys.Fs } {
+    if path.len > 4096 || path.trim() != path || !project_path(path) || path.contains("\n") || path.contains("\r") {
+        return .Err("Enter a local path ending in .bsproj.")
+    }
+    match try std.sys.Fs.lstat(path) {
+        .Ok(info) => {
+            if info.kind != .File || info.len > project.MAX_BYTES { return .Err("Choose a regular project file or a new name.") }
+            .Ok(Destination { path: path.clone(), previous: .Some(info) })
+        }
+        .Err(e) => {
+            if e.kind != .NotFound { return .Err("Cannot inspect the project destination.") }
+            .Ok(Destination { path: path.clone() })
+        }
+    }
+}
+
+priv fn recognized(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(path, project.MAX_BYTES) else { return false }
+    let bytes = data.view_of()
+    let prefix = "${project.magic()}\n"
+    if bytes.len < prefix.len { return false }
+    let .Ok(text) = try std.text.from_utf8_slice(bytes[..prefix.len]) else { return false }
+    text == prefix
+}
+
+@derive(Copy, Eq)
+pub enum Written { Durable, Published }
+
+pub fn write_project(d: Destination, s: project.Snapshot, checkpoint: |u64| -> bool) -> Result<Written, str>
+    needs { std.sys.Fs } {
+    if !checkpoint(0) { return .Err(project.Error.Cancelled.message()) }
+    if d.exists() && !recognized(d.path) { return .Err("This file is not a supported project. Choose a new name.") }
+    // Decimal 384 is POSIX mode 0600. The sibling is exclusive from creation.
+    let .Ok(temp) = try std.sys.AtomicFile.create(d.path, 384u32) else {
+        return .Err("Cannot create the project. Check the directory and permissions.")
+    }
+    let result = try s.write(|block| {
+        (try std.sys.AtomicFile.write_all(temp, block)) is .Ok(_)
+    }, checkpoint)
+    if result is .Err(reason) {
+        std.sys.AtomicFile.abort(move temp)
+        return .Err(reason.message())
+    }
+    if !checkpoint(s.len()) {
+        std.sys.AtomicFile.abort(move temp)
+        return .Err(project.Error.Cancelled.message())
+    }
+    if !(destination(d.path) is .Ok(current) && d.matches(current)) {
+        std.sys.AtomicFile.abort(move temp)
+        return .Err("The destination changed. Review it and try again.")
+    }
+    match try std.sys.AtomicFile.commit_durable_staged(move temp, .Stable) {
+        .Ok(_) => .Ok(.Durable)
+        .Err(e) => if e.is_published() { .Ok(.Published) } else { .Err("Could not publish the project. The previous file is unchanged.") }
+    }
+}

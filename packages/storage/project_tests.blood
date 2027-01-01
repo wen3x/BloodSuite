@@ -1,0 +1,37 @@
+namespace storage
+
+test "private project writes are atomic across a cancelled replacement and a stale destination" {
+    provide { std.sys.MemFs } {
+        let path = "Notes.bsproj"
+        let .Ok(target) = destination(path) else { assert false; return }
+        assert !target.exists()
+        let first = project.capture(project.View { name: "One" }, [], .{})?
+        assert write_project(target, first, |_| { true }) is .Ok(.Durable)
+        let .Ok(existing) = destination(path) else { assert false; return }
+        assert existing.exists() && !existing.matches(target)
+        let next = project.capture(project.View { name: "Two" }, [], .{})?
+        assert write_project(target, next, |_| { true }) is .Err(_)
+        let n = 0u64
+        assert write_project(existing, next, |_| { n += 1; n < 4 }) is .Err(_)
+        assert n == 4 && read_project(path, |_| { true }) is .Ok(one) && one.state.name == "One"
+        assert std.sys.Fs.list(".")?.len() == 1
+        assert write_project(existing, next, |_| { true }) is .Ok(.Durable)
+        assert read_project(path, |_| { true }) is .Ok(two) && two.state.name == "Two"
+        assert std.sys.Fs.list(".")?.len() == 1
+    }
+}
+
+test "project save refuses a directory, unrelated file, misleading path and unreadable content" {
+    provide { std.sys.MemFs } {
+        let data = project.capture(project.View { name: "Example" }, [], .{})?
+        std.sys.Fs.make_dir_all("dir.bsproj")?
+        assert destination("dir.bsproj") is .Err(_)
+        assert destination("notes.har") is .Err(_)
+        assert destination("notes\n.bsproj") is .Err(_)
+        std.sys.write_text("unrelated.BSPROJ", "do not replace")?
+        let .Ok(out) = destination("unrelated.BSPROJ") else { assert false; return }
+        assert write_project(out, data, |_| { true }) is .Err(_)
+        assert std.sys.Fs.read_text(out.path)? == "do not replace"
+        assert read_project(out.path, |_| { true }) is .Err(_)
+    }
+}

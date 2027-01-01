@@ -1,0 +1,89 @@
+/// Version 1 has one manifest, one deck and exactly one JSON line per
+/// record. The final CRC-32 detects incomplete copies and accidental damage.
+/// Treat every field as untrusted even when the checksum matches.
+namespace project
+
+pub fn magic() -> str { "BLOODSUITE-PROJECT 1" }
+
+struct Writer {
+    length: u64 = 0
+    checksum: u32 = 0
+    block: str = ""
+}
+
+priv fn Writer.line(mut w: Writer, text: str, limit: u64, emit: |str| -> bool) fails { Error } {
+    if text.len > limit || text.len + 1 > MAX_BYTES.saturating_sub(w.length) { fail .Limits }
+    w.length += text.len + 1
+    w.block.push(text)
+    w.block.push("\n")
+    if w.block.len >= 262_144 {
+        w.checksum = std.hash.crc32_from(w.checksum, w.block)
+        if !emit(w.block) { fail .Output }
+        w.block = ""
+    }
+}
+
+pub fn Snapshot.write(s: Snapshot, emit: |str| -> bool, checkpoint: |u64| -> bool) fails { Error } {
+    if !checkpoint(0) { fail .Cancelled }
+    let w = Writer {}
+    w.line(magic(), 64, emit)?
+    w.line(std.json.encode(s.manifest), MAX_MANIFEST, emit)?
+    w.line(std.json.encode(s.deck), MAX_DECK, emit)?
+    let budget = Budget {}
+    for i in 0..s.entries.len() {
+        if i % 128 == 0 && !checkpoint(i) { fail .Cancelled }
+        let item = s.entries[i]
+        budget.consume(item)?
+        w.line(std.json.encode(item), MAX_ENTRY, emit)?
+    }
+    if !checkpoint(s.entries.len()) { fail .Cancelled }
+    let crc = std.hash.crc32_from(w.checksum, w.block)
+    let footer = "END $crc\n"
+    if w.length + footer.len > MAX_BYTES { fail .Limits }
+    w.block.push(footer)
+    if !emit(w.block) { fail .Output }
+}
+
+priv fn line(data: [u8], mut offset: u64, limit: u64) -> str fails { Error } {
+    if offset >= data.len { fail .Invalid }
+    let start = offset
+    let end = std.bytes.find_byte(data, start, data.len, 10)
+    if end == data.len || end == start { fail .Invalid }
+    if end - start > limit { fail .Limits }
+    offset = end + 1
+    let .Ok(text) = try std.text.from_utf8_slice(data[start..end]) else { fail .Invalid }
+    move text
+}
+
+pub fn read(data: [u8], checkpoint: |u64| -> bool) -> Restored fails { Error } {
+    if data.len > MAX_BYTES { fail .Limits }
+    if !checkpoint(0) { fail .Cancelled }
+    let at = 0u64
+    if line(data, mut at, 64)? != magic() { fail .Version }
+    let manifest = line(data, mut at, MAX_MANIFEST)?
+    let .Ok(info) = try std.json.decode<Manifest>(manifest) else { fail .Invalid }
+    info.validate()?
+    let tabs = line(data, mut at, MAX_DECK)?
+    let .Ok(saved) = try std.json.decode<repeater.SavedDeck>(tabs) else { fail .Invalid }
+    let .Ok(deck) = try saved.into_deck(0) else { fail .Draft }
+    // A forged count alone must never allocate a 100k-row index.
+    if info.records > data.len / 64 { fail .Invalid }
+    let rows = Vec.with_capacity<history.Row>(info.records)
+    let budget = Budget {}
+    for i in 0..info.records {
+        if i % 128 == 0 && !checkpoint(i) { fail .Cancelled }
+        let text = line(data, mut at, MAX_ENTRY)?
+        let .Ok(entry) = try std.json.decode<Entry>(text) else { fail .Invalid }
+        budget.consume(entry)?
+        let row = history.Row.from_record(move entry.record)
+        row.note = move entry.note
+        row.original = move entry.original
+        row.marked = entry.marked
+        rows.push(move row)
+    }
+    let checksum = std.hash.crc32(data[..at])
+    let footer = line(data, mut at, 64)?
+    if footer != "END $checksum" || at != data.len { fail .Integrity }
+    if !checkpoint(info.records) { fail .Cancelled }
+    Restored { state: move info.view_state, rows: move rows, deck: move deck }
+}

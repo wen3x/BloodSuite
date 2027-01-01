@@ -1,0 +1,120 @@
+/// A project is an inert snapshot of one History log and the Repeater deck.
+/// It has no network settings, external references, jobs or reveal state.
+namespace project
+
+pub const MAX_BYTES: u64 = 192 * 1024 * 1024
+pub const MAX_NOTE: u64 = 8192
+pub const MAX_QUERY: u64 = 4096
+const MAX_MANIFEST: u64 = 4 * 1024 * 1024
+const MAX_DECK: u64 = 16 * 1024 * 1024
+const MAX_ENTRY: u64 = 80 * 1024 * 1024
+
+@derive(Copy, Eq, Show)
+pub enum Error { Version, Invalid, Integrity, Limits, Busy, Draft, Note, Cancelled, Output }
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Version => "Choose a BloodSuite project in the supported format."
+        .Invalid => "This project contains invalid or incomplete data."
+        .Integrity => "Project checksum mismatch. The current workspace is unchanged."
+        .Limits => "Project exceeds its size or item limits."
+        .Busy => "Finish or cancel the pending Repeater request first."
+        .Draft => "Check the Repeater tabs for oversized or invalid drafts."
+        .Note => "Keep each note within 8 KiB and the search within 4 KiB on one line."
+        .Cancelled => "Project operation cancelled."
+        .Output => "Could not write the project file."
+    }
+}
+
+@derive(std.Json)
+pub struct View {
+    name: str = ""
+    query: str = ""
+    order: history.Order = history.Order {}
+    filter: history.Filter = .All
+    selected: Option<u64> = .None
+    groups: history.Collections = history.Collections {}
+    repeater_open: bool = false
+}
+
+@derive(std.Json)
+struct Manifest {
+    view_state: View
+    records: u64
+}
+
+@derive(std.Json)
+struct Entry {
+    record: wire.Exchange
+    marked: bool
+    note: str
+    original: str
+}
+
+pub struct Snapshot {
+    priv manifest: Manifest
+    priv deck: repeater.SavedDeck
+    priv entries: Vec<Entry>
+}
+
+pub struct Restored {
+    state: View
+    rows: Vec<history.Row>
+    deck: repeater.Deck
+}
+
+fn Manifest.validate(m: Manifest) fails { Error } {
+    let v = m.view_state
+    if m.records > har.MAX_ENTRIES || v.name.len > 4096 { fail .Limits }
+    if m.records > 0 && v.name == "" { fail .Invalid }
+    if v.query.len > MAX_QUERY || v.query.contains("\n") || v.query.contains("\r") { fail .Note }
+    if v.selected is .Some(id) && id >= m.records { fail .Invalid }
+    if (try v.groups.validate(m.records)) is .Err(_) { fail .Invalid }
+}
+
+@derive(Copy)
+struct Budget {
+    headers: u64 = 500_000
+    messages: u64 = 100_000
+    payload: u64 = har.MAX_ARCHIVE_BYTES
+}
+
+fn Budget.consume(mut b: Budget, entry: Entry) fails { Error } {
+    let r = entry.record
+    if entry.note.len > MAX_NOTE || entry.note.contains("\n") || entry.note.contains("\r") { fail .Note }
+    if entry.original.len > 65_536 { fail .Limits }
+    if r.request.method == "" || r.request.url == "" || r.response.status > 999 { fail .Invalid }
+    let h = r.request.headers.len() + r.response.headers.len()
+    if h > b.headers { fail .Limits }
+    b.headers -= h
+    let events_count = r.events.items.len()
+    if events_count > b.messages || events_count > events.MAX_MESSAGES { fail .Limits }
+    if events_count != 0 && r.events.kind == .Plain { fail .Invalid }
+    b.messages -= events_count
+    let retained = 0u64
+    let last = 0u64
+    for item in r.events.items {
+        if item.number <= last { fail .Invalid }
+        last = item.number
+        if item.data.len > events.MAX_PAYLOAD || item.name.len > events.MAX_LABEL || item.id.len > events.MAX_LABEL { fail .Limits }
+        retained += item.size()
+    }
+    if retained > b.payload || retained > events.MAX_BYTES { fail .Limits }
+    b.payload -= retained
+}
+
+/// Only copy persisted fields. Search keys, formatted views and indexes are
+/// derived on open. The caller can keep using its own records during I/O.
+pub fn capture(move state: View, rows: [history.Row], deck: repeater.Deck) -> Snapshot fails { Error } {
+    let manifest = Manifest { view_state: move state, records: rows.len }
+    manifest.validate()?
+    if deck.busy() { fail .Busy }
+    let .Ok(saved) = try deck.snapshot() else { fail .Draft }
+    let entries = Vec.with_capacity<Entry>(rows.len)
+    for r in rows {
+        entries.push(Entry { record: r.record.clone(), marked: r.marked, note: r.note.clone(), original: r.original.clone() })
+    }
+    Snapshot { manifest: move manifest, deck: move saved, entries: move entries }
+}
+
+pub fn Snapshot.len(s: Snapshot) -> u64 { s.entries.len() }

@@ -1,0 +1,11 @@
+Package {
+    name: "project"
+    caps: []
+    deps: [
+        Dep { name: "events", caps: [] }
+        Dep { name: "wire", caps: [] }
+        Dep { name: "har", caps: [] }
+        Dep { name: "history", caps: [] }
+        Dep { name: "repeater", caps: [] }
+    ]
+}
