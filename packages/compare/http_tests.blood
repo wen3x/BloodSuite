@@ -1,0 +1,79 @@
+namespace compare
+
+priv fn sample() -> wire.Request {
+    wire.Request {
+        method: "POST", url: "https://name:hidden-secret@api.test:9443/notes?q=hidden-secret#hidden-secret"
+        protocol: "HTTP/2", headers: [
+            wire.Header { name: "Link", value: "first" }, wire.Header { name: "Link", value: "second" }
+            wire.Header { name: "AuthORization", value: "hidden-secret" }
+            wire.Header { name: ":path", value: "/notes?q=hidden-secret" }
+            wire.Header { name: "Cookie", value: "hidden-secret" }
+        ]
+    }
+}
+
+test "request comparison masks even if only excluded parts of the URL or headers differ" {
+    let a = sample()
+    let b = sample()
+    b.url = "https://api.test:9443/notes?different"
+    b.headers[2].value = "different"
+    let c = requests(a, b)
+    assert c.available() && c.form == .Headers && c.hidden
+    assert c.counts.changes() == 0 && c.counts.same == 6
+    assert c.rows[0].left == "POST https://api.test:9443/notes HTTP/2\r\n"
+    for row in c.rows {
+        assert !row.left.contains("hidden-secret") && !row.right.contains("different")
+    }
+    b.headers[1].value = "other"
+    b.url = "https://api.test/notes"
+    let result = requests(a, b)
+    assert result.counts.same == 4 && result.counts.changed == 2
+    assert result.rows[2].right == "Link: other\r\n"
+    let summary = std.json.encode(result.summary())
+    assert !summary.contains("api.test") && !summary.contains("Link") && !summary.contains("hidden-secret")
+    b.url = "bad"
+    let invalid = requests(a, b)
+    assert !invalid.available() && invalid.right == .Url && invalid.rows.len() == 0
+}
+
+test "distinguish a local cancellation from a recorded response at the same status" {
+    let a = wire.Response { status: 499, headers: [wire.Header { name: "Set-Cookie", value: "private" }] }
+    let b = a.clone()
+    b.source = .Cancelled
+    let c = responses(a, b)
+    assert c.hidden && c.counts.added == 1 && c.rows[1].right.contains("Cancelled")
+    b.headers[0].name = "X"
+    b.headers[0].value = std.text.repeat("A", MAX_BYTES)
+    let too_large = responses(a, b)
+    assert !too_large.available() && too_large.right == .Size && too_large.rows.len() == 0
+}
+
+priv fn body(data: str) -> wire.Body { wire.Body { content: .Some(data.clone()) } }
+
+test "decoded bytes choose JSON, exact lines, or hex without substituting invalid text" {
+    let a = body(r#"{"a":"private","n":7}"#)
+    let b = wire.Body { encoding: "base64", content: .Some(wire.encode(.Base64, r#"{ "n":7, "a":"private" }"#)) }
+    let c = bodies(a, b, true)
+    assert c.form == .Json && c.counts.changes() == 0 && c.counts.same == 3
+    assert !std.json.encode(c.summary()).contains("private")
+    assert bodies(a, b, false).counts.changed == 1
+    let nul = wire.Body { encoding: "base64", content: .Some("QQA=") }
+    let binary_data = wire.Body { encoding: "base64", content: .Some("/w==") }
+    let hex = bodies(nul, binary_data, true)
+    assert hex.form == .Hex && hex.rows[0].left == "41 00" && hex.rows[0].right == "ff"
+    assert bodies(body("A"), nul, false).form == .Hex
+    let huge = body(std.text.repeat("a", MAX_BYTES + 1))
+    assert bodies(huge, body(""), true).left == .Size
+}
+
+test "missing is not empty and invalid encodings are reported on the correct side" {
+    let a = wire.Body {}
+    let b = wire.Body { encoding: "base64", content: .Some("?!") }
+    let c = bodies(a, b, true)
+    assert !c.available() && c.left == .Missing && c.right == .Encoding
+    let empty = bodies(body(""), body(""), true)
+    assert empty.available() && empty.counts.changes() == 0
+    assert bodies(body(""), a, true).right == .Missing
+    let unknown = wire.Body { encoding: "other", content: .Some("") }
+    assert bodies(unknown, body(""), true).left == .Encoding
+}

@@ -1,0 +1,94 @@
+/// Bounded, local comparisons. Only Summary crosses the report boundary.
+namespace compare
+
+pub const MAX_BYTES: u64 = 65_536
+pub const MAX_LINES: u64 = 4096
+
+@derive(Copy, Eq)
+pub enum Form { Headers, Text, Json, Hex }
+
+@derive(Copy, Eq)
+pub enum Kind { Same, Changed, Added, Removed }
+
+@derive(Copy, Eq)
+pub enum Issue { None, Missing, Encoding, Size, Lines, Url, Json, Duplicate, Complex }
+
+pub struct Line {
+    kind: Kind
+    // Line numbers are one-based. Zero means absent on that side.
+    a: u64 = 0
+    b: u64 = 0
+    path: str = ""
+    left: str = ""
+    right: str = ""
+}
+
+@derive(Copy, std.Json)
+pub struct Counts {
+    same: u64 = 0
+    changed: u64 = 0
+    added: u64 = 0
+    removed: u64 = 0
+}
+
+pub fn Counts.changes(c: Counts) -> u64 { c.added + c.removed + c.changed }
+
+pub struct Comparison {
+    form: Form
+    rows: Vec<Line> = []
+    counts: Counts = Counts {}
+    hidden: bool = false
+    // A JSON fallback still gives an exact text comparison. A side issue
+    // means the comparison is unavailable and zero counts are inconclusive.
+    fallback: Issue = .None
+    left: Issue = .None
+    right: Issue = .None
+}
+
+pub fn Comparison.available(c: Comparison) -> bool { c.left == .None && c.right == .None }
+
+fn Comparison.add(mut c: Comparison, move row: Line) {
+    match row.kind {
+        .Same => c.counts.same += 1
+        .Changed => c.counts.changed += 1
+        .Added => c.counts.added += 1
+        .Removed => c.counts.removed += 1
+    }
+    c.rows.push(move row)
+}
+
+pub fn Form.label(f: Form) -> str {
+    match f { .Headers => "headers", .Text => "text", .Json => "json", .Hex => "hex" }
+}
+
+pub fn Issue.label(p: Issue) -> str {
+    match p {
+        .None => "ok"
+        .Missing => "not_recorded"
+        .Encoding => "invalid_encoding"
+        .Size => "byte_limit"
+        .Lines => "line_limit"
+        .Url => "invalid_url"
+        .Json => "invalid_json"
+        .Duplicate => "duplicate_key"
+        .Complex => "json_limit"
+    }
+}
+
+@derive(std.Json)
+pub struct Summary {
+    form: str
+    counts: Counts
+    available: bool
+    hidden: bool
+    left: str
+    right: str
+    fallback: str
+}
+
+pub fn Comparison.summary(c: Comparison) -> Summary {
+    Summary {
+        form: c.form.label(), counts: c.counts, available: c.available(), hidden: c.hidden
+        left: c.left.label(), right: c.right.label(), fallback: c.fallback.label()
+    }
+}

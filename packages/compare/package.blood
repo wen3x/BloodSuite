@@ -1,0 +1,17 @@
+Package {
+    name: "compare"
+    caps: []
+    deps: [
+        // The official pure Blood diff package also exposes its algorithms to
+        // C callers. It imports no C objects or libraries. We use its Blood API.
+        Dep {
+            name: "diff", source: .Blood, caps: [], allow_ffi: true
+            allow_callbacks: [
+                "blood_diff_abi_version", "blood_diff_lines", "blood_diff_patch", "blood_diff_unified"
+                "blood_differ_free", "blood_differ_lines", "blood_differ_new", "blood_differ_unified"
+                "blood_edit_find", "blood_edit_replace"
+            ]
+        }
+        Dep { name: "wire", caps: [] }
+    ]
+}

@@ -1,0 +1,122 @@
+/// Pair JSON subtrees by escaped pointer. Sorting never reorders the
+/// source or the elements in an array. A container has a row of its own
+/// so a missing member, null, {}, and [] cannot compare equal.
+namespace compare
+
+priv const MAX_NODES: u64 = 2048
+priv const MAX_DEPTH: u64 = 32
+priv const MAX_PATH: u64 = 512
+
+priv struct Node {
+    path: str
+    value: str
+}
+
+priv fn child(path: str, key: str) -> str fails { Issue } {
+    if path.len + 1 + key.len > MAX_PATH { fail .Complex }
+    let encoded = std.text.replace(std.text.replace(key, "~", "~0"), "/", "~1")
+    let quoted = std.json.encode(encoded)
+    if path.len + quoted.len - 1 > MAX_PATH { fail .Complex }
+    "$path/${quoted[1..quoted.len - 1]}"
+}
+
+priv fn descend(mut p: std.json.Pull, mut nodes: Vec<Node>, src: str,
+                path: str, depth: u64) fails { std.json.Bad, Issue } {
+    if depth > MAX_DEPTH || nodes.len() >= MAX_NODES { fail Issue.Complex }
+    let kind = p.peek_kind()?
+    if kind == .Object {
+        nodes.push(Node { path: path.clone(), value: "{}" })
+        p.enter_object()?
+        while p.next_field_key()? is .Some(raw) {
+            let next = child(path, std.json.key_str(raw)?)?
+            descend(mut p, mut nodes, src, next, depth + 1)?
+        }
+    } else if kind == .Array {
+        nodes.push(Node { path: path.clone(), value: "[]" })
+        p.enter_array()?
+        let index = 0u64
+        while p.next_elem_kind()? is .Some(_) {
+            let next = child(path, "$index")?
+            descend(mut p, mut nodes, src, next, depth + 1)?
+            index += 1
+        }
+    } else if kind == .Str {
+        let value = std.json.encode(p.read_str()?)
+        nodes.push(Node { path: path.clone(), value: move value })
+    } else {
+        // Preserve the original token for numbers, including large integer
+        // IDs that would lose precision on a round trip through f64.
+        let n = p.read_raw()?.len
+        let end = p.offset()
+        nodes.push(Node { path: path.clone(), value: src[end - n..end].clone() })
+    }
+}
+
+priv fn parse_nodes(src: str) -> Vec<Node> fails { Issue } {
+    let nodes: Vec<Node> = []
+    let p = std.json.Pull.with_surrogates(src, .Reject)
+    try { descend(mut p, mut nodes, src, "", 0)? } catch {
+        std.json.Bad { .. } => fail .Json
+        _ => ?
+    }
+    if !p.at_end() { fail .Json }
+    nodes.sort_by(|a, b| { a.path.cmp(b.path) })
+    for i in 1..nodes.len() {
+        if nodes[i-1].path == nodes[i].path { fail .Duplicate }
+    }
+    move nodes
+}
+
+priv fn align(a: [Node], b: [Node]) -> Comparison {
+    let c = Comparison { form: .Json }
+    let i = 0u64
+    let j = 0u64
+    while i < a.len || j < b.len {
+        let order: std.Ordering = if i == a.len { .Greater }
+            else if j == b.len { .Less }
+            else { a[i].path.cmp(b[j].path) }
+        match order {
+            .Less => {
+                c.add(Line { kind: .Removed, path: a[i].path.clone(), a: i + 1, left: a[i].value.clone() })
+                i += 1
+            }
+            .Greater => {
+                c.add(Line { kind: .Added, path: b[j].path.clone(), b: j + 1, right: b[j].value.clone() })
+                j += 1
+            }
+            .Equal => {
+                let kind: Kind = if a[i].value == b[j].value { .Same } else { .Changed }
+                c.add(Line {
+                    kind, path: a[i].path.clone(), a: i + 1, b: j + 1
+                    left: a[i].value.clone(), right: b[j].value.clone()
+                })
+                i += 1
+                j += 1
+            }
+        }
+    }
+    move c
+}
+
+/// Ambiguous or overly complex JSON falls back to exact lines, preserving
+/// every occurrence even if two keys decode to the same spelling.
+pub fn json(l: str, r: str) -> Comparison {
+    if l.len > MAX_BYTES || r.len > MAX_BYTES { return lines(l, r) }
+    let a = match try parse_nodes(l) {
+        .Ok(values) => move values
+        .Err(reason) => {
+            let c = lines(l, r)
+            c.fallback = reason
+            return move c
+        }
+    }
+    let b = match try parse_nodes(r) {
+        .Ok(values) => move values
+        .Err(reason) => {
+            let c = lines(l, r)
+            c.fallback = reason
+            return move c
+        }
+    }
+    align(a, b)
+}

@@ -1,0 +1,76 @@
+namespace compare
+
+priv fn line_limit(text: str) -> Issue {
+    if text.len > MAX_BYTES { return .Size }
+    if diff.line_count(text) > MAX_LINES { return .Lines }
+    .None
+}
+
+priv fn emit_run(mut c: Comparison, l: str, r: str, script: diff.Comparison,
+                 a: u64, b: u64, na: u64, nb: u64) {
+    for k in 0..std.num.max(na, nb) {
+        let row = Line { kind: .Same }
+        if k < na {
+            row.a = a + k + 1
+            row.left = l[script.left[a+k]..script.left[a+k+1]].clone()
+        }
+        if k < nb {
+            row.b = b + k + 1
+            row.right = r[script.right[b+k]..script.right[b+k+1]].clone()
+        }
+        if k >= na { row.kind = .Added }
+        else if k >= nb { row.kind = .Removed }
+        else if row.left != row.right { row.kind = .Changed }
+        c.add(move row)
+    }
+}
+
+/// Align exact lines including their terminators. Pair adjacent deletion
+/// and insertion runs positionally, keeping any excess rows on one side.
+pub fn lines(l: str, r: str) -> Comparison {
+    let c = Comparison { form: .Text, left: line_limit(l), right: line_limit(r) }
+    if !c.available() { return move c }
+    let script = diff.compare(l, r, diff.Options {}, 0)
+    let i = 0u64
+    while i < script.edits.len() {
+        let e = script.edits[i]
+        let na = e.a_len
+        let nb = e.b_len
+        i += 1
+        if e.op != .Equal {
+            while i < script.edits.len() && script.edits[i].op != .Equal {
+                na += script.edits[i].a_len
+                nb += script.edits[i].b_len
+                i += 1
+            }
+        }
+        emit_run(mut c, l, r, script, e.a_start, e.b_start, na, nb)
+    }
+    move c
+}
+
+/// Hex rows are compared at fixed byte offsets, including the last partial row.
+pub fn binary(l: [u8], r: [u8]) -> Comparison {
+    let c = Comparison { form: .Hex }
+    if l.len > MAX_BYTES { c.left = .Size }
+    if r.len > MAX_BYTES { c.right = .Size }
+    if !c.available() { return move c }
+    let pos = 0u64
+    while pos < l.len || pos < r.len {
+        let row = Line { kind: .Same, path: "$pos" }
+        if pos < l.len {
+            row.a = pos / 16 + 1
+            row.left = wire.hex_preview(l[pos..std.num.min(l.len, pos + 16)])
+        }
+        if pos < r.len {
+            row.b = pos / 16 + 1
+            row.right = wire.hex_preview(r[pos..std.num.min(r.len, pos + 16)])
+        }
+        if pos >= l.len { row.kind = .Added }
+        else if pos >= r.len { row.kind = .Removed }
+        else if row.left != row.right { row.kind = .Changed }
+        c.add(move row)
+        pos += 16
+    }
+    move c
+}

@@ -1,0 +1,79 @@
+namespace compare
+
+priv fn reconstruct(c: Comparison, l: str, r: str) {
+    let a = ""
+    let b = ""
+    let na = 0u64
+    let nb = 0u64
+    for row in c.rows {
+        if row.a != 0 { na += 1; assert row.a == na; a.push(row.left) }
+        if row.b != 0 { nb += 1; assert row.b == nb; b.push(row.right) }
+    }
+    assert c.available() && a == l && b == r
+    assert (c.counts.changes() == 0) == (l == r)
+    assert c.counts.changes() + c.counts.same == c.rows.len()
+}
+
+test "text pairs changes and preserves the exact lines, including a final empty line" {
+    let a = "one\ntwo\nalpha\nbeta\n"
+    let b = "one\nдва\nthree\nalpha\nbeta\n"
+    let c = lines(a, b)
+    reconstruct(c, a, b)
+    assert c.rows.len() == 5 && c.rows[1].kind == .Changed && c.rows[2].kind == .Added
+    assert c.rows[2].a == 0 && c.rows[2].b == 3 && c.rows[3].a == 3
+    assert c.counts.same == 3 && c.counts.changed == 1 && c.counts.added == 1
+    let texts = ["", "\n", "ok", "ok\n", "a\r\n", "a\n", "a\n\n", "\n\n\n", "🙂\nЖ\n", "a\nb\na\nb\n"]
+    for l in texts {
+        for r in texts { reconstruct(lines(l, r), l, r) }
+    }
+}
+
+test "bounded exact comparison never treats a clipped prefix as a match" {
+    let large = std.text.repeat("A", MAX_BYTES)
+    reconstruct(lines(large, large), large, large)
+    assert lines("${large}a", "").left == .Size
+    let many = std.text.repeat("\n", MAX_LINES)
+    reconstruct(lines(many, many), many, many)
+    let c = lines(many, "${many}\n")
+    assert !c.available() && c.left == .None && c.right == .Lines
+    let hex = binary(large, "${large[..MAX_BYTES-1]}B")
+    assert hex.rows.len() == 4096 && hex.rows[4095].kind == .Changed
+    assert hex.rows[4095].path == "65520" && hex.counts.same == 4095
+    assert !binary("", "${large}a").available()
+}
+
+test "JSON compares by pointer with canonical strings and exact numeric tokens" {
+    let a = r#"{"a/b~c":{"":"\u0065"},"n":9007199254740992,"v":[null,{},[],3.0]}"#
+    let b = r#"{"v":[null,[],{},3],"n":9007199254740993,"a/b~c":{"" : "e"}}"#
+    let c = json(a, b)
+    assert c.available() && c.form == .Json && c.counts.same == 5 && c.counts.changed == 4
+    assert c.rows[2].path == "/a~1b~0c/" && c.rows[2].kind == .Same
+    assert c.rows[3].path == "/n" && c.rows[3].left == "9007199254740992"
+    assert c.rows[3].right == "9007199254740993"
+    assert c.rows[8].path == "/v/3" && c.rows[8].left == "3.0" && c.rows[8].right == "3"
+    assert json(r#"{"x":1,"a":null}"#, r#"{"a": null, "x":1}"#).counts.changes() == 0
+}
+
+test "empty containers and null do not erase added or missing fields" {
+    let c = json(r#"{"a":[],"b":null,"c":{"x":2}}"#, r#"{"b":{},"c":{},"d":null}"#)
+    assert c.form == .Json && c.counts.changed == 1 && c.counts.added == 1 && c.counts.removed == 2
+    assert c.rows[1].kind == .Removed && c.rows[4].path == "/c/x" && c.rows[5].kind == .Added
+    assert json("[]", "{}").counts.changed == 1
+    assert json("true", "false").counts.changed == 1
+}
+
+test "ambiguous or invalid JSON compares the original source without silent data loss" {
+    let dup = r#"{"a":1,"\u0061":2}"#
+    let c = json(dup, "{}")
+    assert c.form == .Text && c.fallback == .Duplicate
+    reconstruct(c, dup, "{}")
+    assert json("[]", "[] extra").fallback == .Json
+    assert json(r#"{"x":"\uD800"}"#, "{}").fallback == .Json
+    assert json("[", "[]").fallback == .Json
+    let deep = "${std.text.repeat("[", 34)}0${std.text.repeat("]", 34)}"
+    assert json(deep, "[]").fallback == .Complex
+    let many = "[${std.text.repeat("0,", 2047)}0]"
+    assert json("[]", many).fallback == .Complex
+    let key = std.text.repeat("A", 512)
+    assert json("{\"$key\":1}", "{}").fallback == .Complex
+}

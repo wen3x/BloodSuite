@@ -1,0 +1,105 @@
+namespace compare
+
+priv struct Head {
+    text: str = ""
+    hidden: bool = false
+    issue: Issue = .None
+}
+
+priv fn finish_head(move h: Head, headers: [wire.Header]) -> Head {
+    if h.text.len > MAX_BYTES { return Head { issue: .Size } }
+    if headers.len >= MAX_LINES { return Head { issue: .Lines } }
+    for field in headers {
+        if field.name.len > MAX_BYTES || field.value.len > MAX_BYTES { return Head { issue: .Size } }
+        if field.sensitive() { h.hidden = true }
+    }
+    h.text.push(wire.header_lines(headers, false, MAX_BYTES - h.text.len))
+    if h.text.len > MAX_BYTES { return Head { issue: .Size } }
+    move h
+}
+
+priv fn request_head(r: wire.Request) -> Head {
+    if r.method.len > MAX_BYTES || r.url.len > MAX_BYTES || r.protocol.len > MAX_BYTES {
+        return Head { issue: .Size }
+    }
+    let .Ok(url) = try std.url.parse_view(r.url) else { return Head { issue: .Url } }
+    let route = wire.route(r.url)
+    if route.host == "" { return Head { issue: .Url } }
+    let hidden = url.userinfo != "" || url.query is .Some(_) || url.fragment is .Some(_)
+    let text = "${r.method} ${url.scheme}://${route.host}${route.path} ${r.protocol}\r\n"
+    finish_head(Head { text: move text, hidden }, r.headers)
+}
+
+priv fn response_head(r: wire.Response) -> Head {
+    if r.protocol.len > MAX_BYTES || r.reason.len > MAX_BYTES { return Head { issue: .Size } }
+    let text = "${r.protocol} ${r.status} ${r.reason}\r\n"
+    match r.source {
+        .Recorded => {}
+        .Cancelled => text.push("[Cancelled in BloodSuite]\r\n")
+        .ProxyError => text.push("[Proxy error]\r\n")
+    }
+    finish_head(Head { text: move text }, r.headers)
+}
+
+priv fn heads(a: Head, b: Head) -> Comparison {
+    let c = lines(a.text, b.text)
+    c.form = .Headers
+    c.hidden = a.hidden || b.hidden
+    if a.issue != .None { c.left = a.issue }
+    if b.issue != .None { c.right = b.issue }
+    if !c.available() { return Comparison { form: .Headers, left: c.left, right: c.right, hidden: c.hidden } }
+    move c
+}
+
+pub fn requests(a: wire.Request, b: wire.Request) -> Comparison {
+    heads(request_head(a), request_head(b))
+}
+
+pub fn responses(a: wire.Response, b: wire.Response) -> Comparison {
+    heads(response_head(a), response_head(b))
+}
+
+priv struct Data {
+    bytes: Vec<u8> = []
+    issue: Issue = .None
+}
+
+priv fn read(body: wire.Body) -> Data {
+    let .Some(s) = body.content else { return Data { issue: .Missing } }
+    if body.encoding == "base64" {
+        if s.len > 4 * ((MAX_BYTES + 2) / 3) { return Data { issue: .Size } }
+        let .Ok(bytes) = try std.enc.base64_decode_vec(s, .Standard) else { return Data { issue: .Encoding } }
+        if bytes.len() > MAX_BYTES { return Data { issue: .Size } }
+        return Data { bytes: move bytes }
+    }
+    if body.encoding != "" { return Data { issue: .Encoding } }
+    if s.len > MAX_BYTES { return Data { issue: .Size } }
+    let bytes: [u8] = s
+    Data { bytes: bytes.to_vec() }
+}
+
+priv fn readable(bytes: [u8]) -> Option<str> {
+    if std.bytes.find_byte(bytes, 0, bytes.len, 0u8) < bytes.len { return .None }
+    let .Ok(value) = try std.text.from_utf8_slice(bytes) else { return .None }
+    .Some(move value)
+}
+
+priv fn json_candidate(mime: str, text: str) -> bool {
+    if text.trim().starts_with("{") || text.trim().starts_with("[") { return true }
+    if mime.len > 512 { return false }
+    let end = std.text.find(mime, ";") ?? mime.len
+    let media = std.text.lower(mime[..end].trim())
+    media == "application/json" || media.ends_with("+json")
+}
+
+pub fn bodies(a: wire.Body, b: wire.Body, structured: bool) -> Comparison {
+    let x = read(a)
+    let y = read(b)
+    if x.issue != .None || y.issue != .None {
+        return Comparison { form: .Text, left: x.issue, right: y.issue }
+    }
+    let .Some(l) = readable(x.bytes) else { return binary(x.bytes, y.bytes) }
+    let .Some(r) = readable(y.bytes) else { return binary(x.bytes, y.bytes) }
+    if structured && json_candidate(a.mime, l) && json_candidate(b.mime, r) { return json(l, r) }
+    lines(l, r)
+}
